@@ -18,7 +18,8 @@
 # $0.00000000001, with a fee of 0.004 coins. The fee is worth $0.00000000000004, which is zero for RP2Decimal, and its coins cost $400.
 # Before (and in RP2 1.7.2), such a transfer wasn't taxable: the $400 loss wasn't reported. Universal application left the fee coins in
 # their lot, so their cost basis went to the coins still held, and when no wallet held the coin anymore the Open Positions report stopped
-# with "KeyError: 'B1'", in every country.
+# with "KeyError: 'B1'", in every country. The Japanese tax report, which lists every transfer with a fee, stopped with "ValueError: invalid
+# value: None" when the fee was worth nothing in yen, whether or not the coin was still held.
 
 import unittest
 from pathlib import Path
@@ -98,6 +99,7 @@ class TestTransferFeeWorthNothing(unittest.TestCase):
             (["rp2_es"], {}),
             (["rp2_ie"], {}),
             (["rp2_generic", "-m", "fifo"], {"CURRENCY_CODE": "eur", "LONG_TERM_CAPITAL_GAINS": "365"}),
+            (["rp2_jp", "-g", "en"], {}),
         ]
         for command, environment in commands:
             with self.subTest(command=command[0]):
@@ -112,6 +114,26 @@ class TestTransferFeeWorthNothing(unittest.TestCase):
                 )
                 self.assertEqual(run_result.returncode, 0, msg=run_result.output)
                 self.assertTrue(run_result.get_report_path("open_positions").exists())
+
+    # The Japanese tax report lists the fee as sold for its value in yen, which rounds to 0. The example without the sale, with 2 coins
+    # bought: the Open Positions report didn't stop before, but the Japanese tax report stopped with "ValueError: invalid value: None"
+    # (RP2 1.7.2 too).
+    def test_fee_worth_nothing_in_the_japanese_report(self) -> None:
+        purchase: InputRow = [*_PURCHASE[:7], 2.0, *_PURCHASE[8:]]
+        run_result = run_rp2(
+            ROOT_PATH / Path("output") / Path(self.__module__) / Path("japanese_report"),
+            [purchase],
+            [],
+            [_TRANSFER],
+            per_wallet=False,
+            command=["rp2_jp", "-g", "en"],
+        )
+        self.assertEqual(run_result.returncode, 0, msg=run_result.output)
+        # Client, type, purchased amount and value, sold amount and value of each row of the 2023 sheet of B1.
+        rows: List[List[ReportCell]] = read_sheet_cells(run_result.get_report_path("tax_report_jp"), "B1_2023") or []
+        transactions: List[List[str]] = [[cell.text for cell in cells[2:8]] for cells in rows[21:] if len(cells) > 7 and cells[3].text in ("BUY", "FEE")]
+        want_transactions: List[List[str]] = [["Coinbase", "BUY", "2.0", "200000.0", "", ""], ["Transfer", "FEE", "", "", "0.004", "0"]]
+        self.assertEqual(transactions, want_transactions)
 
 
 if __name__ == "__main__":

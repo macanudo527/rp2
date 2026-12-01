@@ -241,13 +241,15 @@ class Generator(AbstractODSGenerator):
         transaction_fee_in_crypto = transaction.crypto_sent - transaction.crypto_received
         transaction_fee_in_yen = transaction_fee_in_crypto * transaction.spot_price
 
+        # A fee is sold for its value in yen, also when that rounds to zero with RP2Decimal's 13 decimals: e.g. a fee of 0.004 coins of a
+        # token priced at ¥0.00000000001 is worth ¥0.00000000000004. Its row shows that value.
         return _TransactionRow(
             transaction_type=TransactionType.FEE.value.upper(),
             transaction_month=transaction.tax_date.month,
             transaction_day=transaction.tax_date.day,
             transaction_client=_(self.TRANSFER),
             sales_crypto_amount=transaction_fee_in_crypto if transaction_fee_in_crypto > ZERO else None,
-            sales_amount_in_yen=transaction_fee_in_yen if transaction_fee_in_yen > ZERO else None,
+            sales_amount_in_yen=transaction_fee_in_yen if transaction_fee_in_crypto > ZERO else None,
             fee_in_yen=ZERO,
             gift=ZERO,
         )
