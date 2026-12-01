@@ -38,9 +38,12 @@ class InTransaction(AbstractTransaction):  # pylint: disable=too-many-public-met
     # Creates a derived lot: an artificial InTransaction with amount units of source_lot, in the wallet of account from timestamp on. The
     # transfers of per-wallet application (the units that arrive in the destination wallet, see TransferAnalyzer) and the allocation of
     # unused basis at the switch (see UnusedBasisAllocator) create their lots with it, so that every derived lot keeps for its units:
-    # - the cost basis of source_lot: each fiat value (fiat_in_no_fee and fiat_fee) is the value of source_lot times
-    #   amount / source_lot.crypto_in, even if it's smaller than RP2Decimal's 13 decimals. Example: 0.4 units of a lot of 1 unit bought for
-    #   $100 plus a $1 fee cost $40 plus a $0.40 fee, and 0.000000001 units of a lot bought at $0.00001 per unit cost $0.00000000000001;
+    # - the cost basis of source_lot: each fiat value (fiat_in_no_fee, fiat_fee and fiat_in_with_fee, which is the cost basis) is the value
+    #   of source_lot times amount / source_lot.crypto_in, even if it's smaller than RP2Decimal's 13 decimals. Example: 0.4 units of a lot of
+    #   1 unit bought for $100 plus a $1 fee cost $40 plus a $0.40 fee, $40.40 in total, and 0.000000001 units of a lot bought at $0.00001 per
+    #   unit cost $0.00000000000001. fiat_in_with_fee is prorated too, rather than recomputed as fiat_in_no_fee + fiat_fee: the input can
+    #   state a total that differs from that sum (with a warning), and universal application uses that total as cost basis. Example: 0.4
+    #   units of a lot of 1 unit bought for $100, with a stated total of $101, cost $40.40;
     # - the acquisition date of the original lot (cost_basis_timestamp), which determines the holding period and the order of FIFO.
     # Its from_lot is source_lot and its unique id is <unique_id_prefix>/<artificial id>. Errors name the wallet, the instant, source_lot and
     # the row of the input that it comes from (see _get_lot_description()).
@@ -71,6 +74,7 @@ class InTransaction(AbstractTransaction):  # pylint: disable=too-many-public-met
                 spot_price=source_lot.spot_price,
                 crypto_in=amount,
                 fiat_in_no_fee=source_lot.fiat_in_no_fee * fraction,
+                fiat_in_with_fee=source_lot.fiat_in_with_fee * fraction,
                 fiat_fee=source_lot.fiat_fee * fraction,
                 row=artificial_id,
                 unique_id=f"{unique_id_prefix}/{artificial_id}",

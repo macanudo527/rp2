@@ -12,13 +12,17 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-# R32 of the second review of eprbell/rp2#155: the lots that per-wallet application derives from other lots keep the units and the cost
-# basis they get. A derived lot is an artificial InTransaction with part of the units of another lot (see InTransaction.create_derived_lot()):
-# a transfer creates one in the destination wallet for each lot it moves, and the allocation of unused basis at the switch creates one in a
-# wallet for each piece of a lot.
-# A derived lot can cost less than RP2Decimal's 13 decimals, which compare its value equal to zero: e.g. 0.000000001 units of a lot bought
-# at $0.00001 per unit cost $0.00000000000001. Before, such a lot stopped the computation with "Parameter 'fiat_in_no_fee' has zero value", a
-# check meant for the values of the input, which didn't say which lot caused it. Universal application creates no derived lots.
+# R19 and R32 of the second review of eprbell/rp2#155: the lots that per-wallet application derives from other lots keep the units and the
+# cost basis they get. A derived lot is an artificial InTransaction with part of the units of another lot (see
+# InTransaction.create_derived_lot()): a transfer creates one in the destination wallet for each lot it moves, and the allocation of unused
+# basis at the switch creates one in a wallet for each piece of a lot. Universal application creates no derived lots.
+# - R19: the input can state the total cost of a purchase (fiat_in_with_fee) and it can differ from fiat_in_no_fee + fiat_fee: universal
+#   application uses it as cost basis. Before, a derived lot recomputed its total from the other two values and lost the difference: e.g.
+#   1 unit bought at $100 with a stated total of $101, moved to another wallet (or allocated at the switch) and sold at $200 had a $100
+#   gain, where universal application has a $99 gain.
+# - R32: a derived lot can cost less than RP2Decimal's 13 decimals, which compare its value equal to zero: e.g. 0.000000001 units of a lot
+#   bought at $0.00001 per unit cost $0.00000000000001. Before, such a lot stopped the computation with "Parameter 'fiat_in_no_fee' has zero
+#   value", a check meant for the values of the input, which didn't say which lot caused it.
 
 import os
 import shutil
@@ -27,7 +31,7 @@ from datetime import datetime, timezone
 from decimal import Decimal
 from pathlib import Path
 from subprocess import CompletedProcess, run
-from typing import Dict, List, NamedTuple, Optional, Union
+from typing import Dict, List, NamedTuple, Optional, Tuple, Union
 
 from ods_diff import ReportCell, read_sheet_cells, write_ods_input
 
@@ -106,16 +110,29 @@ class TestDerivedLotValues(unittest.TestCase):
         self.assertEqual(lot.notes, "Transfer t1")
         self.assertFalse(lot.is_taxable())
 
+    # R19: the input can state the total cost of a purchase (fiat_in_with_fee), different from fiat_in_no_fee + fiat_fee. A derived lot keeps
+    # its share of that total. Example: 0.4 units of a lot of 1 unit bought at $100 with a stated total of $101 cost $40.40, of which $40 is
+    # fiat_in_no_fee. Before, the derived lot recomputed its total as $40 plus no fee.
+    def test_stated_total_is_prorated(self) -> None:
+        purchase = self._purchase("100", fiat_in_with_fee="101")
+        lot = InTransaction.create_derived_lot(purchase, RP2Decimal("0.4"), _TRANSFER_TIMESTAMP, _KRAKEN, "t1", "")
+        self.assertEqual(_exact(lot.fiat_in_with_fee), Decimal("40.4"))
+        self.assertEqual(_exact(lot.fiat_in_no_fee), Decimal("40"))
+        self.assertEqual(_exact(lot.fiat_fee), Decimal("0"))
+
     # The derived lots of a lot add up to it, in units and in each fiat value. Example: 1 unit bought at $0.00001 with a $0.00002 fee, split
     # into 0.000000001 and 0.999999999 units.
     def test_pieces_add_up_to_their_lot(self) -> None:
-        for spot_price, fiat_fee, amounts in (
-            ("100", "1", ["0.4", "0.6"]),
-            ("0.00001", "0.00002", ["0.000000001", "0.999999999"]),
-            ("100", "1", ["0.25", "0.000000001", "0.749999999"]),
-        ):
-            with self.subTest(spot_price=spot_price, amounts=amounts):
-                purchase = self._purchase(spot_price, fiat_fee=fiat_fee)
+        # Spot price, fee and stated total of the purchase, and the units of its pieces.
+        cases: List[Tuple[str, Optional[str], Optional[str], List[str]]] = [
+            ("100", "1", None, ["0.4", "0.6"]),
+            ("100", None, "101", ["0.4", "0.6"]),
+            ("0.00001", "0.00002", None, ["0.000000001", "0.999999999"]),
+            ("100", "1", None, ["0.25", "0.000000001", "0.749999999"]),
+        ]
+        for spot_price, fiat_fee, fiat_in_with_fee, amounts in cases:
+            with self.subTest(spot_price=spot_price, fiat_fee=fiat_fee, fiat_in_with_fee=fiat_in_with_fee, amounts=amounts):
+                purchase = self._purchase(spot_price, fiat_in_with_fee=fiat_in_with_fee, fiat_fee=fiat_fee)
                 lots = [InTransaction.create_derived_lot(purchase, RP2Decimal(amount), _TRANSFER_TIMESTAMP, _KRAKEN, "t1", "") for amount in amounts]
                 self.assertEqual(sum((_exact(lot.crypto_in) for lot in lots), Decimal(0)), _exact(purchase.crypto_in))
                 self.assertEqual(sum((_exact(lot.fiat_in_no_fee) for lot in lots), Decimal(0)), _exact(purchase.fiat_in_no_fee))
@@ -181,14 +198,20 @@ class TestDerivedLotValues(unittest.TestCase):
             )
 
     # A derived lot doesn't repeat the warnings of the lot it comes from. Example: a purchase whose fiat_in_no_fee ($90) isn't
-    # crypto_in * spot_price ($100): its warning is logged when it's read, not again for each wallet that gets some of its units.
+    # crypto_in * spot_price ($100): its warning is logged when it's read, not again for each wallet that gets some of its units. The same
+    # for a stated total ($101) that isn't fiat_in_no_fee + fiat_fee ($100).
     def test_derived_lots_dont_repeat_the_warnings(self) -> None:
-        with self.assertLogs(level="WARNING") as log:
-            purchase = self._purchase("100", fiat_in_no_fee="90")
-        self.assertEqual(len(log.output), 1)
-        self.assertRegex(log.output[0], r"crypto_in \* spot_price != fiat_in_no_fee")
-        with self.assertNoLogs(level="WARNING"):
-            InTransaction.create_derived_lot(purchase, RP2Decimal("0.5"), _TRANSFER_TIMESTAMP, _KRAKEN, "t1", "")
+        for fiat_in_no_fee, fiat_in_with_fee, warning in (
+            ("90", None, r"crypto_in \* spot_price != fiat_in_no_fee"),
+            (None, "101", r"fiat_in_with_fee != fiat_in_no_fee \+ fiat_fee"),
+        ):
+            with self.subTest(warning=warning):
+                with self.assertLogs(level="WARNING") as log:
+                    purchase = self._purchase("100", fiat_in_no_fee=fiat_in_no_fee, fiat_in_with_fee=fiat_in_with_fee)
+                self.assertEqual(len(log.output), 1)
+                self.assertRegex(log.output[0], warning)
+                with self.assertNoLogs(level="WARNING"):
+                    InTransaction.create_derived_lot(purchase, RP2Decimal("0.5"), _TRANSFER_TIMESTAMP, _KRAKEN, "t1", "")
 
     # An error names the wallet and the instant of the derived lot, and the lot that it comes from (its unique id, wallet and input row).
     # Example: 1.5 units of a lot of 1 unit.
@@ -439,6 +462,69 @@ class TestDerivedLotsThroughInput(unittest.TestCase):
             per_wallet=False,
         )
         self.assertEqual(run_result.returncode, 0, msg=run_result.output)
+
+    # The capital gains of the US tax report: units, proceeds, cost basis and gain of each sale.
+    @staticmethod
+    def _get_capital_gains(run_result: _Run) -> List[List[str]]:
+        rows: List[List[ReportCell]] = read_sheet_cells(run_result.get_report_path("tax_report_us"), "Capital Gains") or []
+        return [[cells[column].text for column in (0, 4, 5, 8)] for cells in rows if len(cells) > 8 and cells[1].text == "B1"]
+
+    # R19, the example of the review: 1 unit of B1 bought at $100 with a stated total (fiat_in_with_fee) of $101, moved to Kraken and sold
+    # there at $200. The cost basis is $101 and the gain $99, as with universal application (the same transactions in 2023, without the
+    # country section). Before, per-wallet application had a cost basis of $100 and a gain of $100: the lot that Kraken got lost the stated
+    # total.
+    def test_stated_total_after_a_transfer(self) -> None:
+        for year, per_wallet in ((2025, True), (2023, False)):
+            with self.subTest(year=year, per_wallet=per_wallet):
+                run_result = self._run(
+                    f"stated_total_after_a_transfer_{year}",
+                    [[f"{year}-01-10T15:00Z", "Coinbase", "Bob", "", "", "Buy", "B1", 1.0, 100.0, "", 101.0, "", "i1", ""]],
+                    [[f"{year}-03-01T15:00Z", "Kraken", "Bob", "", "", "Sell", "B1", 1.0, 200.0, 0.0, "", "", "o1", ""]],
+                    [[f"{year}-02-01T15:00Z", "Coinbase", "Bob", "Kraken", "Bob", "", "B1", 1.0, 150.0, "", 1.0, "", "t1", ""]],
+                    per_wallet=per_wallet,
+                )
+                self.assertEqual(run_result.returncode, 0, msg=run_result.output)
+                want: List[List[str]] = [["1.0", "200.0", "101.0", "99.0"]]
+                self.assertEqual(self._get_capital_gains(run_result), want)
+
+    # R19, the example of the review at the switch: 1 unit bought in 2024 at $100 with a stated total of $101 and sold in 2025 at $200. The
+    # opening allocation gives the unused lot to Coinbase/Bob with its cost basis of $101, and the sale has a cost basis of $101 and a gain of
+    # $99. Before, the opening allocation report showed $101 of unused cost basis but $100 allocated, and the gain was $100.
+    def test_stated_total_at_the_opening_allocation(self) -> None:
+        run_result = self._run(
+            "stated_total_at_the_opening_allocation",
+            [["2024-01-10T15:00Z", "Coinbase", "Bob", "", "", "Buy", "B1", 1.0, 100.0, "", 101.0, "", "i1", ""]],
+            [["2025-03-01T15:00Z", "Coinbase", "Bob", "", "", "Sell", "B1", 1.0, 200.0, 0.0, "", "", "o1", ""]],
+            [],
+        )
+        self.assertEqual(run_result.returncode, 0, msg=run_result.output)
+        report_path: Path = run_result.get_report_path("opening_allocation")
+        # The Summary sheet: unused and allocated units, then unused and allocated cost basis.
+        summary_rows: List[List[ReportCell]] = read_sheet_cells(report_path, "Summary") or []
+        summary: List[List[str]] = [[cells[column].text for column in (8, 9, 11, 12)] for cells in summary_rows if cells[0].text == "B1"]
+        want_summary: List[List[str]] = [["1.0", "1.0", "101.0", "101.0"]]
+        self.assertEqual(summary, want_summary)
+        # The Allocation sheet: wallet, units, cost basis per unit and cost basis of each allocated piece.
+        allocation_rows: List[List[ReportCell]] = read_sheet_cells(report_path, "Allocation") or []
+        pieces: List[List[str]] = [[cells[column].text for column in (1, 2, 6, 7, 8)] for cells in allocation_rows if cells[0].text == "B1"]
+        want_pieces: List[List[str]] = [["Coinbase", "Bob", "1.0", "101.0", "101.0"]]
+        self.assertEqual(pieces, want_pieces)
+        want_gains: List[List[str]] = [["1.0", "200.0", "101.0", "99.0"]]
+        self.assertEqual(self._get_capital_gains(run_result), want_gains)
+
+    # R19 in what the wallets hold: 0.4 of 1 unit bought in 2025 at $100 with a stated total of $101 are moved to Kraken. The open positions
+    # show both wallets with their units at $101 per unit: Coinbase 0.6 units and Kraken 0.4 units, 0.6 and 0.4 of the total cost basis.
+    # Before, the units in Kraken cost $100 per unit.
+    def test_stated_total_in_the_open_positions(self) -> None:
+        run_result = self._run(
+            "stated_total_in_the_open_positions",
+            [["2025-01-10T15:00Z", "Coinbase", "Bob", "", "", "Buy", "B1", 1.0, 100.0, "", 101.0, "", "i1", ""]],
+            [],
+            [["2025-02-01T15:00Z", "Coinbase", "Bob", "Kraken", "Bob", "", "B1", 0.4, 150.0, "", 0.4, "", "t1", ""]],
+        )
+        self.assertEqual(run_result.returncode, 0, msg=run_result.output)
+        want: List[List[str]] = [["Bob", "Coinbase", "0.6", "101.0", "0.6"], ["Bob", "Kraken", "0.4", "101.0", "0.4"]]
+        self.assertEqual(self._get_wallet_positions(run_result), want)
 
 
 if __name__ == "__main__":
