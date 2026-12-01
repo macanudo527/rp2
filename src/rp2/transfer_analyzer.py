@@ -102,35 +102,22 @@ class TransferAnalyzer:
             raise RP2RuntimeError(f"Internal error: no accounting method assigned for year {transaction.tax_year}")
         return method
 
-    # Creates an artificial InTransaction modeling the "to" side of an IntraTransaction. The artificial transaction carries the same per-unit
-    # cost basis (including purchase fees) as from_in_transaction.
+    # Creates an artificial InTransaction modeling the "to" side of an IntraTransaction: a derived lot (see InTransaction.create_derived_lot())
+    # with the same per-unit cost basis (including purchase fees) as from_in_transaction.
     # Its timestamp is the transfer's (when the funds become available in the destination wallet) and its cost_basis_timestamp is the
     # acquisition date of the original lot (which determines FIFO order and holding period).
     def _create_to_in_transaction(self, from_in_transaction: InTransaction, transfer_transaction: IntraTransaction, amount: RP2Decimal) -> InTransaction:
-        artificial_id = self.__configuration.get_new_artificial_id()
-
-        fraction = amount / from_in_transaction.crypto_in
-        fiat_fee = from_in_transaction.fiat_fee * fraction
-        result = InTransaction(
-            configuration=self.__configuration,
-            timestamp=transfer_transaction.timestamp.isoformat(),
-            asset=transfer_transaction.asset,
-            exchange=transfer_transaction.to_exchange,
-            holder=transfer_transaction.to_holder,
-            transaction_type=from_in_transaction.transaction_type.value,
-            spot_price=from_in_transaction.spot_price,
-            crypto_in=amount,
-            fiat_in_no_fee=from_in_transaction.fiat_in_no_fee * fraction,
-            fiat_fee=fiat_fee if fiat_fee > ZERO else None,
-            row=artificial_id,
-            unique_id=f"{transfer_transaction.unique_id}/{artificial_id}",
+        result = InTransaction.create_derived_lot(
+            source_lot=from_in_transaction,
+            amount=amount,
+            timestamp=transfer_transaction.timestamp,
+            account=Account(transfer_transaction.to_exchange, transfer_transaction.to_holder),
+            unique_id_prefix=transfer_transaction.unique_id,
             notes=(
                 f"Artificial transaction modeling the reception of {amount} {transfer_transaction.asset} "
                 f"from {transfer_transaction.from_exchange}/{transfer_transaction.from_holder} "
                 f"to {transfer_transaction.to_exchange}/{transfer_transaction.to_holder} on {transfer_transaction.timestamp}."
             ),
-            from_lot=from_in_transaction,
-            cost_basis_timestamp=from_in_transaction.original_lot.timestamp.isoformat(),
         )
 
         # originates_from (used to detect round trips) only contains lots that wallets actually hold during this analysis: the lot the units

@@ -61,7 +61,8 @@ class UnusedBasisAllocator:
         allocation_method_field: Optional[str] = None,
         wallet_order_field: Optional[str] = None,
     ) -> None:
-        self.__configuration = Configuration.type_check("configuration", configuration)
+        # The allocated lots get the configuration of the lots they come from (see InTransaction.create_derived_lot()).
+        Configuration.type_check("configuration", configuration)
         self.__asset = Configuration.type_check_string("asset", asset)
         if not isinstance(switch_timestamp, datetime) or switch_timestamp.tzinfo is None:
             raise RP2TypeError(f"Parameter 'switch_timestamp' is not a timezone-aware datetime: {switch_timestamp}")
@@ -163,31 +164,20 @@ class UnusedBasisAllocator:
                     lot_amount_left = sorted_unused_lots[lot_index].amount if lot_index < len(sorted_unused_lots) else ZERO
         return result
 
-    # Creates the artificial InTransaction that holds a piece of an unused lot in a wallet: it has the same per-unit basis (purchase fees
-    # included) and acquisition date as the original lot, and its timestamp is the switch instant.
+    # Creates the artificial InTransaction that holds a piece of an unused lot in a wallet: a derived lot (see
+    # InTransaction.create_derived_lot()) with the same per-unit basis (purchase fees included) and acquisition date as the original lot,
+    # and the switch instant as timestamp.
     def _create_allocated_lot(self, acquired_lot: InTransaction, account: Account, amount: RP2Decimal) -> InTransaction:
-        artificial_id = self.__configuration.get_new_artificial_id()
-        fraction = amount / acquired_lot.crypto_in
-        fiat_fee = acquired_lot.fiat_fee * fraction
-        return InTransaction(
-            configuration=self.__configuration,
-            timestamp=self.__switch_timestamp.isoformat(),
-            asset=acquired_lot.asset,
-            exchange=account.exchange,
-            holder=account.holder,
-            transaction_type=acquired_lot.transaction_type.value,
-            spot_price=acquired_lot.spot_price,
-            crypto_in=amount,
-            fiat_in_no_fee=acquired_lot.fiat_in_no_fee * fraction,
-            fiat_fee=fiat_fee if fiat_fee > ZERO else None,
-            row=artificial_id,
-            unique_id=f"{acquired_lot.unique_id}/{artificial_id}",
+        return InTransaction.create_derived_lot(
+            source_lot=acquired_lot,
+            amount=amount,
+            timestamp=self.__switch_timestamp,
+            account=account,
+            unique_id_prefix=acquired_lot.unique_id,
             notes=(
                 f"Artificial transaction modeling the allocation of {amount} {acquired_lot.asset} of unused basis to "
                 f"{account.exchange}/{account.holder} at the switch to per-wallet application ({self.__switch_timestamp})."
             ),
-            from_lot=acquired_lot,
-            cost_basis_timestamp=acquired_lot.cost_basis_timestamp.isoformat(),
         )
 
 

@@ -22,7 +22,7 @@ from rp2.configuration import Configuration
 from rp2.entry_types import TransactionType
 from rp2.logger import LOGGER
 from rp2.rp2_decimal import FIAT_DECIMAL_MASK, ZERO, RP2Decimal
-from rp2.rp2_error import RP2TypeError, RP2ValueError
+from rp2.rp2_error import RP2Error, RP2TypeError, RP2ValueError
 
 
 # The design guidelines give each field a read-only property: with the 3 per-wallet ones (originates_from, original_lot and
@@ -34,6 +34,55 @@ class InTransaction(AbstractTransaction):  # pylint: disable=too-many-public-met
         if not isinstance(instance, cls):
             raise RP2TypeError(f"Parameter '{name}' is not of type {cls.__name__}: {instance}")
         return instance
+
+    # Creates a derived lot: an artificial InTransaction with amount units of source_lot, in the wallet of account from timestamp on. The
+    # transfers of per-wallet application (the units that arrive in the destination wallet, see TransferAnalyzer) and the allocation of
+    # unused basis at the switch (see UnusedBasisAllocator) create their lots with it, so that every derived lot keeps for its units:
+    # - the cost basis of source_lot: each fiat value (fiat_in_no_fee and fiat_fee) is the value of source_lot times
+    #   amount / source_lot.crypto_in, even if it's smaller than RP2Decimal's 13 decimals. Example: 0.4 units of a lot of 1 unit bought for
+    #   $100 plus a $1 fee cost $40 plus a $0.40 fee, and 0.000000001 units of a lot bought at $0.00001 per unit cost $0.00000000000001;
+    # - the acquisition date of the original lot (cost_basis_timestamp), which determines the holding period and the order of FIFO.
+    # Its from_lot is source_lot and its unique id is <unique_id_prefix>/<artificial id>. Errors name the wallet, the instant, source_lot and
+    # the row of the input that it comes from (see _get_lot_description()).
+    @classmethod
+    def create_derived_lot(
+        cls, source_lot: "InTransaction", amount: RP2Decimal, timestamp: datetime, account: Account, unique_id_prefix: str, notes: str
+    ) -> "InTransaction":
+        cls.type_check("source_lot", source_lot)
+        if not isinstance(timestamp, datetime):
+            raise RP2TypeError(f"Parameter 'timestamp' is not of type datetime: {timestamp}")
+        Account.type_check("account", account)
+        Configuration.type_check_string("unique_id_prefix", unique_id_prefix)
+        Configuration.type_check_string("notes", notes)
+        configuration: Configuration = source_lot.configuration
+        try:
+            configuration.type_check_positive_decimal("amount", amount, non_zero=True)
+            if amount > source_lot.crypto_in:
+                raise RP2ValueError(f"Parameter 'amount' has value {amount}, more than the {source_lot.crypto_in} {source_lot.asset} of the lot")
+            fraction: RP2Decimal = amount / source_lot.crypto_in
+            artificial_id: int = configuration.get_new_artificial_id()
+            return cls(
+                configuration=configuration,
+                timestamp=timestamp.isoformat(),
+                asset=source_lot.asset,
+                exchange=account.exchange,
+                holder=account.holder,
+                transaction_type=source_lot.transaction_type.value,
+                spot_price=source_lot.spot_price,
+                crypto_in=amount,
+                fiat_in_no_fee=source_lot.fiat_in_no_fee * fraction,
+                fiat_fee=source_lot.fiat_fee * fraction,
+                row=artificial_id,
+                unique_id=f"{unique_id_prefix}/{artificial_id}",
+                notes=notes,
+                from_lot=source_lot,
+                cost_basis_timestamp=source_lot.cost_basis_timestamp.isoformat(),
+            )
+        except RP2Error as exc:
+            raise type(exc)(
+                f"{source_lot.asset}: cannot create a lot of {amount} {source_lot.asset} in {account.exchange}/{account.holder} at {timestamp} "
+                f"from {_get_lot_description(source_lot)}: {exc.message}"
+            ) from exc
 
     def __init__(
         self,
@@ -98,6 +147,11 @@ class InTransaction(AbstractTransaction):  # pylint: disable=too-many-public-met
                 f"{self.asset} {type(self).__name__} ({self.timestamp}, id {self.internal_id}): both 'crypto_fee' and 'fiat_fee' are defined: only one allowed"
             )
 
+        # The fiat values of a derived lot (an artificial lot with from_lot, see create_derived_lot()) are a share of the values of a lot that
+        # already passed the checks of the input: they are checked only for sign. They can be smaller than RP2Decimal's 13 decimals, which
+        # compares them equal to zero: e.g. 0.000000001 units of a lot bought at $0.00001 per unit cost $0.00000000000001.
+        is_derived_lot: bool = self.__from_lot is not None
+
         # Fiat in with/without fee are optional. They can be derived from crypto in, spot price and fiat fee, however some exchanges
         # provide them anyway. If they are provided use them as given by the exchange, if not compute them.
         self.__fiat_in_no_fee: RP2Decimal
@@ -105,11 +159,11 @@ class InTransaction(AbstractTransaction):  # pylint: disable=too-many-public-met
         if fiat_in_no_fee is None:
             self.__fiat_in_no_fee = self.__crypto_in * self.spot_price
         else:
-            self.__fiat_in_no_fee = configuration.type_check_positive_decimal("fiat_in_no_fee", fiat_in_no_fee, non_zero=True)
+            self.__fiat_in_no_fee = configuration.type_check_positive_decimal("fiat_in_no_fee", fiat_in_no_fee, non_zero=not is_derived_lot)
         if fiat_in_with_fee is None:
             self.__fiat_in_with_fee = self.__fiat_in_no_fee + self.__fiat_fee
         else:
-            self.__fiat_in_with_fee = configuration.type_check_positive_decimal("fiat_in_with_fee", fiat_in_with_fee, non_zero=True)
+            self.__fiat_in_with_fee = configuration.type_check_positive_decimal("fiat_in_with_fee", fiat_in_with_fee, non_zero=not is_derived_lot)
 
         if (
             self.transaction_type != TransactionType.BUY
@@ -121,8 +175,9 @@ class InTransaction(AbstractTransaction):  # pylint: disable=too-many-public-met
                 f"{self.asset} {type(self).__name__} ({self.timestamp}, id {self.internal_id}): invalid transaction type {self.transaction_type}"
             )
 
-        # If the values provided by the exchange doesn't match the computed one, log a warning.
-        if not RP2Decimal.is_equal_within_precision(self.__crypto_in * self.spot_price, self.__fiat_in_no_fee, FIAT_DECIMAL_MASK):
+        # If the values provided by the exchange doesn't match the computed one, log a warning. A derived lot doesn't: the lot it comes from
+        # has the same mismatch, for all its units, and the warning was logged when that lot was created.
+        if not is_derived_lot and not RP2Decimal.is_equal_within_precision(self.__crypto_in * self.spot_price, self.__fiat_in_no_fee, FIAT_DECIMAL_MASK):
             LOGGER.warning(
                 "%s %s (%s, id %s): crypto_in * spot_price != fiat_in_no_fee: %f != %f",
                 self.asset,
@@ -132,7 +187,7 @@ class InTransaction(AbstractTransaction):  # pylint: disable=too-many-public-met
                 self.__crypto_in * self.spot_price,
                 self.__fiat_in_no_fee,
             )
-        if not RP2Decimal.is_equal_within_precision(self.__fiat_in_with_fee, self.__fiat_in_no_fee + self.__fiat_fee, FIAT_DECIMAL_MASK):
+        if not is_derived_lot and not RP2Decimal.is_equal_within_precision(self.__fiat_in_with_fee, self.__fiat_in_no_fee + self.__fiat_fee, FIAT_DECIMAL_MASK):
             LOGGER.warning(
                 "%s %s (%s, id %s): fiat_in_with_fee != fiat_in_no_fee + fiat_fee: %f != %f",
                 self.asset,
@@ -283,3 +338,14 @@ class InTransaction(AbstractTransaction):  # pylint: disable=too-many-public-met
 
     def is_earning(self) -> bool:
         return self.is_taxable()
+
+
+# A lot as error messages name it, so that the user can find it in the input: its unique id, its wallet and the row of the input sheet of
+# the input lot it comes from (the lot itself, if it's an input lot). Examples: "lot i1 of Coinbase/Bob (row 3 of the B1 input sheet)" and,
+# for a lot created by transfer t1, "lot t1/-4 of Kraken/Bob (from row 3 of the B1 input sheet)".
+def _get_lot_description(lot: InTransaction) -> str:
+    unique_id: str = f" {lot.unique_id}" if lot.unique_id else ""
+    row: str = f"row {lot.original_lot.row} of the {lot.asset} input sheet"
+    if lot.from_lot is not None:
+        row = f"from {row}"
+    return f"lot{unique_id} of {lot.exchange}/{lot.holder} ({row})"
