@@ -19,7 +19,7 @@
 
 import unittest
 from types import ModuleType
-from typing import Dict, Iterable, List, NamedTuple, Optional, cast
+from typing import Dict, Iterable, List, NamedTuple, Optional, Tuple, cast
 
 from per_wallet_common import AbstractPerWalletTest, _create_configuration, _In, _Intra, _Out
 
@@ -365,24 +365,52 @@ class TestLotConsumption(AbstractPerWalletTest):
         want_remaining: Dict[str, RP2Decimal] = {"A": ZERO, "B": RP2Decimal("1")}
         self.assertEqual(_per_wallet_remaining(per_wallet), want_remaining)
 
-    # A transfer fee worth less than RP2Decimal's precision (13 decimals) in fiat counts as worth nothing, so the transfer isn't taxable:
-    # universal application doesn't pair the fee, and neither does per-wallet application, which still takes the fee coins out of the
-    # wallet. Example: a fee of 0.00000001 coins of a token priced at $0.000001 is worth $0.00000000000001. Per-wallet application stopped
-    # with "Parameter 'taxable_event' of class IntraTransaction is not taxable" before.
-    def test_fee_worth_nothing_is_not_paired(self) -> None:
+    # R20 of the second review of eprbell/rp2#155: a transfer fee is a disposal also when its fiat value rounds to zero with RP2Decimal's
+    # 13 decimals. Both applications pair it with the lot of its coins, so its cost basis is a loss, and they leave the same coins in the
+    # lot. Examples:
+    # - material basis: 1 coin bought at $100,000 and sent from Coinbase to Kraken at $0.00000000001 (the token crashed), with a fee of
+    #   0.004 coins. The fee is worth $0.00000000000004 and its coins cost $400: a $400 loss;
+    # - no gain or loss: a fee of 0.00000001 coins of a token bought and sent at $0.000001.
+    # Before, such a transfer wasn't taxable. Universal application left the fee coins in their lot: 1 coin unsold, while the wallets held
+    # 0.996. Per-wallet application spent them without a gain/loss. Neither reported the $400.
+    def test_fee_worth_nothing_is_a_disposal(self) -> None:
         configuration = _create_configuration()
-        transactions: List[object] = [
-            _In("A", "2025-01-01T00:00:00+00:00", "Coinbase", "Buy", "0.000001", "1000"),
-            _Intra("t1", "2025-02-01T00:00:00+00:00", "Coinbase", "Kraken", "0.000001", "10", "9.99999999"),
+        # The transactions, the expected pairing and gain/loss of the fee, and the coins left in lot A (what the wallets hold).
+        cases: List[Tuple[str, List[object], _Pairing, RP2Decimal, RP2Decimal]] = [
+            (
+                "material basis",
+                [
+                    _In("A", "2025-01-01T00:00:00+00:00", "Coinbase", "Buy", "100000", "1"),
+                    _Intra("t1", "2025-02-01T00:00:00+00:00", "Coinbase", "Kraken", "0.00000000001", "1", "0.996"),
+                ],
+                _Pairing("t1", "A", RP2Decimal("0.004"), RP2Decimal("400")),
+                RP2Decimal("-400"),
+                RP2Decimal("0.996"),
+            ),
+            (
+                "no gain or loss",
+                [
+                    _In("A", "2025-01-01T00:00:00+00:00", "Coinbase", "Buy", "0.000001", "1000"),
+                    _Intra("t1", "2025-02-01T00:00:00+00:00", "Coinbase", "Kraken", "0.000001", "10", "9.99999999"),
+                ],
+                _Pairing("t1", "A", RP2Decimal("0.00000001"), RP2Decimal("0.00000000000001")),
+                ZERO,
+                RP2Decimal("999.99999999"),
+            ),
         ]
-        universal = compute_tax(configuration, self._create_accounting_engine(None), self._create_input_data(configuration, transactions))
-        per_wallet = compute_tax_per_wallet(configuration, self._create_accounting_engine(None), self._create_input_data(configuration, transactions))
-        no_pairings: List[_Pairing] = []
-        self.assertEqual(_pairings(universal), no_pairings)
-        self.assertEqual(_pairings(per_wallet), no_pairings)
-        # The fee coins are spent: Coinbase sent 10 coins, Kraken received 9.99999999.
-        want_holdings: Dict[str, RP2Decimal] = {"Coinbase/A": RP2Decimal("990"), "Kraken/A": RP2Decimal("9.99999999")}
-        self.assertEqual(_holdings(per_wallet), want_holdings)
+        for description, transactions, want_pairing, want_gain, want_remaining in cases:
+            with self.subTest(description=description):
+                universal = compute_tax(configuration, self._create_accounting_engine(None), self._create_input_data(configuration, transactions))
+                per_wallet = compute_tax_per_wallet(configuration, self._create_accounting_engine(None), self._create_input_data(configuration, transactions))
+                want_pairings: List[_Pairing] = [want_pairing]
+                want_gains: List[RP2Decimal] = [want_gain]
+                for computed_data in (universal, per_wallet):
+                    self.assertEqual(_pairings(computed_data), want_pairings)
+                    gains: List[RP2Decimal] = [cast(GainLoss, entry).fiat_gain for entry in computed_data.gain_loss_set]
+                    self.assertEqual(gains, want_gains)
+                want_lot_remaining: Dict[str, RP2Decimal] = {"A": want_remaining}
+                self.assertEqual(_universal_remaining(universal), want_lot_remaining)
+                self.assertEqual(_per_wallet_remaining(per_wallet), want_lot_remaining)
 
     # Coins that come back to a wallet they were in return to their lot there, which can't end up with more coins than it was acquired
     # with. Each transfer can send up to 0.00000000000005 coins more than the wallet holds (RP2Decimal's precision is 13 decimals): along a

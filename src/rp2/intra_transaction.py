@@ -159,8 +159,12 @@ class IntraTransaction(AbstractTransaction):
     def fiat_balance_change(self) -> RP2Decimal:
         return self.fiat_fee
 
+    # A transfer is taxable if it has a fee: the coins sent that don't arrive (crypto_fee) are disposed of, with a gain or loss, also when
+    # their fiat value rounds to zero with RP2Decimal's 13 decimals. Example: a fee of 0.004 coins of a token priced at $0.00000000001 is
+    # worth $0.00000000000004, which is zero for RP2Decimal: if these coins cost $400, their disposal is a $400 loss. A fee of less than
+    # 13 decimals of a coin that is worth something is taxable too (e.g. 0.00000000000004 coins at $100,000).
     def is_taxable(self) -> bool:
-        return self.fiat_fee > ZERO
+        return self.crypto_fee > ZERO or self.fiat_fee > ZERO
 
     def is_earning(self) -> bool:
         return False
