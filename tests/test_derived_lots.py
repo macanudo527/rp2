@@ -24,16 +24,14 @@
 #   bought at $0.00001 per unit cost $0.00000000000001. Before, such a lot stopped the computation with "Parameter 'fiat_in_no_fee' has zero
 #   value", a check meant for the values of the input, which didn't say which lot caused it.
 
-import os
-import shutil
 import unittest
 from datetime import datetime, timezone
 from decimal import Decimal
 from pathlib import Path
-from subprocess import CompletedProcess, run
-from typing import Dict, List, NamedTuple, Optional, Tuple, Union
+from typing import List, Optional, Tuple
 
-from ods_diff import ReportCell, read_sheet_cells, write_ods_input
+from input_file_common import ROOT_PATH, InputRow, RP2Run, run_rp2
+from ods_diff import ReportCell, read_sheet_cells
 
 from rp2.account import Account
 from rp2.configuration import Configuration
@@ -41,8 +39,6 @@ from rp2.in_transaction import InTransaction
 from rp2.plugin.country.us import US
 from rp2.rp2_decimal import RP2Decimal
 from rp2.rp2_error import RP2ValueError
-
-ROOT_PATH: Path = Path(os.path.dirname(__file__)).parent.absolute()
 
 _KRAKEN: Account = Account("Kraken", "Bob")
 _TRANSFER_TIMESTAMP: datetime = datetime(2025, 2, 1, 15, tzinfo=timezone.utc)
@@ -245,155 +241,20 @@ class TestDerivedLotValues(unittest.TestCase):
         )
 
 
-# The configuration of the runs of rp2_us: the IN table also has the fiat_in_no_fee and fiat_in_with_fee columns.
-_GENERAL_SECTION: str = "[general]\nassets = B1\nexchanges = Coinbase, Kraken\nholders = Bob\n"
-_HEADER_SECTIONS: str = """
-[in_header]
-timestamp = 0
-asset = 6
-exchange = 1
-holder = 2
-transaction_type = 5
-spot_price = 8
-crypto_in = 7
-fiat_in_no_fee = 9
-fiat_in_with_fee = 10
-fiat_fee = 11
-unique_id = 12
-notes = 13
-
-[out_header]
-timestamp = 0
-asset = 6
-exchange = 1
-holder = 2
-transaction_type = 5
-spot_price = 8
-crypto_out_no_fee = 7
-crypto_fee = 9
-unique_id = 12
-notes = 13
-
-[intra_header]
-timestamp = 0
-asset = 6
-from_exchange = 1
-from_holder = 2
-to_exchange = 3
-to_holder = 4
-spot_price = 8
-crypto_sent = 7
-crypto_received = 10
-unique_id = 12
-notes = 13
-"""
-# Per-wallet application (from 2025), with the dates in UTC.
-_COUNTRY_SECTION: str = "\n[country.us]\ntimezone = UTC\n"
-_IN_HEADER: List[Union[str, float]] = [
-    "Timestamp",
-    "Exchange",
-    "Holder",
-    "",
-    "",
-    "Transaction Type",
-    "Asset",
-    "Crypto In",
-    "Spot Price",
-    "USD In No Fee",
-    "USD In With Fee",
-    "USD Fee",
-    "Unique ID",
-    "Notes",
-]
-_OUT_HEADER: List[Union[str, float]] = [
-    "Timestamp",
-    "Exchange",
-    "Holder",
-    "",
-    "",
-    "Transaction Type",
-    "Asset",
-    "Crypto Out No Fee",
-    "Spot Price",
-    "Crypto Fee",
-    "",
-    "",
-    "Unique ID",
-    "Notes",
-]
-_INTRA_HEADER: List[Union[str, float]] = [
-    "Timestamp",
-    "From Exchange",
-    "From Holder",
-    "To Exchange",
-    "To Holder",
-    "",
-    "Asset",
-    "Crypto Sent",
-    "Spot Price",
-    "",
-    "Crypto Received",
-    "",
-    "Unique ID",
-    "Notes",
-]
-
-
-# The result of a run of rp2_us: its exit code and output, and the directory and the prefix of its reports.
-class _Run(NamedTuple):
-    returncode: int
-    output: str
-    report_dir: Path
-    prefix: str
-
-    # The path of a report, by name (e.g. "open_positions").
-    def get_report_path(self, report_name: str) -> Path:
-        return self.report_dir / Path(f"{self.prefix}fifo_{report_name}.ods")
-
-
 # Derived lots through rp2_us, with input files.
 class TestDerivedLotsThroughInput(unittest.TestCase):
     def setUp(self) -> None:
         self.maxDiff = None  # pylint: disable=invalid-name
 
-    # Writes the input of a test (a B1 sheet with the given IN, OUT and INTRA rows) and its configuration, with the country section of
-    # per-wallet application if per_wallet is True, runs rp2_us with FIFO and returns the result.
-    def _run(
-        self,
-        name: str,
-        in_rows: List[List[Union[str, float]]],
-        out_rows: List[List[Union[str, float]]],
-        intra_rows: List[List[Union[str, float]]],
-        per_wallet: bool = True,
-    ) -> _Run:
-        output_dir: Path = ROOT_PATH / Path("output") / Path(self.__module__) / Path(name)
-        shutil.rmtree(output_dir, ignore_errors=True)
-        output_dir.mkdir(parents=True)
-        rows: List[List[Union[str, float]]] = [["IN"], _IN_HEADER, *in_rows, ["TABLE END"]]
-        if out_rows:
-            rows.extend([["OUT"], _OUT_HEADER, *out_rows, ["TABLE END"]])
-        if intra_rows:
-            rows.extend([["INTRA"], _INTRA_HEADER, *intra_rows, ["TABLE END"]])
-        input_path: Path = output_dir / Path("input.ods")
-        asset_2_rows: Dict[str, List[List[Union[str, float]]]] = {"B1": rows}
-        write_ods_input(input_path, asset_2_rows)
-        configuration_path: Path = output_dir / Path("config.ini")
-        configuration_path.write_text(_GENERAL_SECTION + _HEADER_SECTIONS + (_COUNTRY_SECTION if per_wallet else ""), encoding="utf-8")
-        report_dir: Path = output_dir / Path("reports")
-        prefix: str = f"{name}_"
-        result: CompletedProcess[str] = run(
-            ["rp2_us", "-m", "fifo", "-o", str(report_dir), "-p", prefix, str(configuration_path), str(input_path)],
-            check=False,
-            capture_output=True,
-            text=True,
-        )
-        return _Run(result.returncode, result.stdout + result.stderr, report_dir, prefix)
+    # Runs rp2_us with FIFO on the input of a test, with the country section of per-wallet application if per_wallet is True (see run_rp2()).
+    def _run(self, name: str, in_rows: List[InputRow], out_rows: List[InputRow], intra_rows: List[InputRow], per_wallet: bool = True) -> RP2Run:
+        return run_rp2(ROOT_PATH / Path("output") / Path(self.__module__) / Path(name), in_rows, out_rows, intra_rows, per_wallet=per_wallet)
 
     # What each wallet holds at the end, from the Asset - Exchange sheet of the open positions report: holder, exchange, units, cost basis
     # per unit and cost basis weight (the share of the total cost basis). The weight is computed with the exact cost basis, which the
     # report shows rounded.
     @staticmethod
-    def _get_wallet_positions(run_result: _Run) -> List[List[str]]:
+    def _get_wallet_positions(run_result: RP2Run) -> List[List[str]]:
         rows: List[List[ReportCell]] = read_sheet_cells(run_result.get_report_path("open_positions"), "Asset - Exchange") or []
         return [[cells[column].text for column in (1, 2, 3, 4, 6)] for cells in rows if cells[0].text == "B1"]
 
@@ -465,7 +326,7 @@ class TestDerivedLotsThroughInput(unittest.TestCase):
 
     # The capital gains of the US tax report: units, proceeds, cost basis and gain of each sale.
     @staticmethod
-    def _get_capital_gains(run_result: _Run) -> List[List[str]]:
+    def _get_capital_gains(run_result: RP2Run) -> List[List[str]]:
         rows: List[List[ReportCell]] = read_sheet_cells(run_result.get_report_path("tax_report_us"), "Capital Gains") or []
         return [[cells[column].text for column in (0, 4, 5, 8)] for cells in rows if len(cells) > 8 and cells[1].text == "B1"]
 
