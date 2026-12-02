@@ -119,7 +119,8 @@ Current limitations:
 * a per-wallet history before the switch is not supported: before the switch RP2 always uses universal application;
 * the allocation at the switch supports only a rule made of an accounting method and a wallet order (for each coin): assigning specific units to wallets, or importing an allocation made elsewhere, is not supported;
 * reports don't show yet the wallet of each lot and disposal;
-* a transfer between two holders is treated like a transfer between two wallets of the same holder (the lots keep their cost basis), not as a gift or a sale.
+* a transfer between two holders is treated like a transfer between two wallets of the same holder (the lots keep their cost basis), not as a gift or a sale;
+* RP2 computes with 13 decimals. Amounts with more decimals, which only the Python API accepts (the input parser reads 11), can make the units of the wallets and of the unused lots differ at the switch by more than that: RP2 then stops with an error that shows the difference.
 
 ### What Counts as a Wallet?
 In RP2 a wallet is an exchange/holder pair: the `exchange` and `holder` of an in- or out-transaction, and the `from_exchange`/`from_holder` and `to_exchange`/`to_holder` of an intra-transaction. Each pair has its own balance and, in per-wallet application, its own lots. In the country section of the config file a wallet is written as `<exchange>/<holder>` (e.g. `Coinbase/Bob`).

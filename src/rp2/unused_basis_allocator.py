@@ -145,7 +145,10 @@ class UnusedBasisAllocator:
 
     # Walks the wallets (in order) and the sorted lots together, like merging two queues: each step moves as much as possible of the current
     # lot into the current wallet, then advances whichever of the two is used up (a lot can be split across wallets and a wallet can receive
-    # several lots).
+    # several lots). Units are compared with RP2Decimal's precision (13 decimals), like the check of the total units at the switch (see
+    # tax_engine._check_balances_match_unused_lots()): a remainder of a lot smaller than that goes with the piece just taken from the lot, so
+    # that every unused unit, and its basis, is allocated. Example: a wallet that holds 4.99999999999997 coins and an unused lot of 5 coins
+    # (amounts with more than 13 decimals can differ that little): the wallet gets the 5 coins, which are the same at RP2's precision.
     def _fill_wallets(self, wallet_order: List[Account], sorted_unused_lots: List[UnusedLot]) -> List[InTransaction]:
         result: List[InTransaction] = []
         lot_index = 0
@@ -156,6 +159,8 @@ class UnusedBasisAllocator:
                 if lot_index >= len(sorted_unused_lots):
                     raise RP2ValueError(f"Unused lots are insufficient to cover the balance of {_account_sort_key(account)} at {self.__switch_timestamp}")
                 piece_amount = min(balance_left, lot_amount_left)
+                if lot_amount_left - piece_amount == ZERO:
+                    piece_amount = lot_amount_left
                 result.append(self._create_allocated_lot(sorted_unused_lots[lot_index].acquired_lot, account, piece_amount))
                 balance_left -= piece_amount
                 lot_amount_left -= piece_amount

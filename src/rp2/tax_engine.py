@@ -320,14 +320,23 @@ def _get_unused_lots(universal_input_data: InputData, gain_loss_list: List[GainL
     return result
 
 
-# At the switch the wallets must hold exactly the units of the unused lots (Rev. Proc. 2024-28 allocates unused basis to "the same number of
+# At the switch the wallets must hold the units of the unused lots (Rev. Proc. 2024-28 allocates unused basis to "the same number of
 # remaining digital asset units"): a mismatch means the input is inconsistent. A negative balance is also an error here, even when -n allows
 # negative balances: per-wallet application can't start from a wallet that holds less than nothing.
+# The units are compared with RP2Decimal's precision (13 decimals), the one of the gain/loss computation (see lot_consumption.take_lots())
+# and of the allocation (see UnusedBasisAllocator), which then can fill every wallet with the unused lots and allocate all of them.
+# Amounts with more than 13 decimals (possible only through the Python API: the input parser reads 11) can leave a difference above
+# that precision: the computation stops with this error. Example: 10 lots of 1 coin and 10 sales of 0.99999999999996 coins: the sales
+# take each lot whole (they need all of it, at 13 decimals), but the wallet keeps 10 * 0.00000000000004 = 0.0000000000004 coins.
 def _check_balances_match_unused_lots(account_2_balance: Dict[Account, RP2Decimal], unused_lots: List[UnusedLot]) -> None:
     for account, balance in account_2_balance.items():
         if balance < ZERO and not RP2Decimal.is_equal_within_precision(balance, ZERO, CRYPTO_BALANCE_DECIMAL_MASK):
             raise RP2ValueError(f"Balance of {account.exchange}/{account.holder} is negative ({balance}) at the switch to per-wallet application")
     total_balance = RP2Decimal(sum((balance for balance in account_2_balance.values() if balance > ZERO), ZERO))
     total_unused = RP2Decimal(sum((unused_lot.amount for unused_lot in unused_lots), ZERO))
-    if not RP2Decimal.is_equal_within_precision(total_balance, total_unused, CRYPTO_BALANCE_DECIMAL_MASK):
-        raise RP2ValueError(f"Total wallet balance ({total_balance}) doesn't match unused lot amount ({total_unused}) at the switch to per-wallet application")
+    if total_balance != total_unused:
+        raise RP2ValueError(
+            f"Total wallet balance ({total_balance}) doesn't match unused lot amount ({total_unused}) at the switch to per-wallet application: "
+            f"they differ by {total_balance - total_unused}, more than RP2's precision (13 decimals). Check the input (amounts with more decimals "
+            "than RP2's precision can cause this)"
+        )
