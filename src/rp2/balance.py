@@ -153,12 +153,15 @@ class BalanceSet:
                         f"({final_balances[from_account]}) on the following transaction: {intra_transaction}"
                     )
 
-            # Balances for sold and gifted currency
+            # Balances for sold and gifted currency. The units that leave the wallet are crypto_out_with_fee, the amount that the gain/loss
+            # computation takes from the lots: the input can state it, also when it differs from crypto_out_no_fee + crypto_fee (with a
+            # warning), and then both must use the same amount. Example: a sale of 1 unit with a fee of 0.01 and a stated
+            # crypto_out_with_fee of 1.01000001 takes 1.01000001 units from the lots and from the balance.
             if isinstance(transaction, OutTransaction):
                 out_transaction: OutTransaction = transaction
                 from_account = Account(out_transaction.exchange, out_transaction.holder)
-                sent_balances[from_account] = sent_balances.get(from_account, ZERO) + out_transaction.crypto_out_no_fee + out_transaction.crypto_fee
-                final_balances[from_account] = final_balances.get(from_account, ZERO) - out_transaction.crypto_out_no_fee - out_transaction.crypto_fee
+                sent_balances[from_account] = sent_balances.get(from_account, ZERO) + out_transaction.crypto_out_with_fee
+                final_balances[from_account] = final_balances.get(from_account, ZERO) - out_transaction.crypto_out_with_fee
                 if (
                     not RP2Decimal.is_equal_within_precision(final_balances[from_account], ZERO, CRYPTO_BALANCE_DECIMAL_MASK)
                     and final_balances[from_account] < ZERO

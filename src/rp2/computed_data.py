@@ -301,12 +301,10 @@ class ComputedData:
                 raise RP2ValueError(f"Asset mismatch in 'opening_allocation': expected {self.__asset}, found {opening_allocation.asset}")
 
     # The wallet lots are what the wallets hold at to_date: for every wallet, their units should add up to its balance at to_date (shown in
-    # the Account Balances of the full report). They differ only if the input is inconsistent: the tax computation, and so the lots, use the
-    # crypto_out_with_fee of a sale, while balances use crypto_out_no_fee + crypto_fee, and the two can differ if both are in the input
-    # (e.g. because of exchange rounding). A difference is logged as a warning, not an error: reports still use the lots, which match the
-    # gain/loss computation.
-    # Example: buy 2 units, then sell with crypto_out_no_fee = 1, crypto_fee = 0.001 and crypto_out_with_fee = 1.00100001. The lots hold
-    # 0.99899999 units (2 - 1.00100001), while the balance is 0.999 (2 - 1 - 0.001).
+    # the Account Balances of the full report). Both take the units of a sale from crypto_out_with_fee (see BalanceSet), so they can differ
+    # only by the rounding of the gain/loss computation to RP2Decimal's 13 decimals, with input amounts that have more decimals. A
+    # difference larger than the precision of balances (10 decimals) is logged as a warning, not an error: reports still use the lots, which
+    # match the gain/loss computation.
     def _check_wallet_lots(self, wallet_lots: List[WalletLot]) -> List[WalletLot]:
         account_2_amount: Dict[Account, RP2Decimal] = {}
         for wallet_lot in wallet_lots:
@@ -323,8 +321,8 @@ class ComputedData:
             balance_amount = account_2_balance.get(account, ZERO)
             if not RP2Decimal.is_equal_within_precision(amount, balance_amount, CRYPTO_BALANCE_DECIMAL_MASK):
                 LOGGER.warning(
-                    "%s: the lots of %s/%s add up to %s, but its balance is %s: check the input (e.g. a sale whose crypto_out_with_fee is not "
-                    "crypto_out_no_fee + crypto_fee). Open positions use the lots, which match the gain/loss computation.",
+                    "%s: the lots of %s/%s add up to %s, but its balance is %s: check the input (e.g. amounts with more than 13 decimals). "
+                    "Open positions use the lots, which match the gain/loss computation.",
                     self.__asset,
                     account.exchange,
                     account.holder,

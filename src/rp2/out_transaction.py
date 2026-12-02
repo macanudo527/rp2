@@ -95,10 +95,12 @@ class OutTransaction(AbstractTransaction):
                 f"{self.asset} {type(self).__name__} ({self.timestamp}, id {self.internal_id}): invalid transaction type {self.transaction_type}"
             )
 
-        # If the values provided by the exchange doesn't match the computed one, log a warning.
-        if not RP2Decimal.is_equal_within_precision(self.__crypto_out_with_fee, self.__crypto_out_no_fee + self.__crypto_fee, FIAT_DECIMAL_MASK):
+        # If the values provided by the exchange doesn't match the computed one, log a warning. Units are compared with RP2Decimal's precision
+        # (13 decimals) and shown as they are: RP2 uses crypto_out_with_fee for the units that leave the wallet (in the balances too). Example:
+        # crypto_out_no_fee = 1, crypto_fee = 0.01 and crypto_out_with_fee = 1.01000001.
+        if self.__crypto_out_with_fee != self.__crypto_out_no_fee + self.__crypto_fee:
             LOGGER.warning(
-                "%s %s (%s, id %s): crypto_out_with_fee != crypto_out_no_fee + crypto_fee: %f != %f",
+                "%s %s (%s, id %s): crypto_out_with_fee != crypto_out_no_fee + crypto_fee: %s != %s (crypto_out_with_fee is used)",
                 self.asset,
                 type(self).__name__,
                 self.timestamp,

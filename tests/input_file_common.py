@@ -14,7 +14,7 @@
 
 # Shared helpers of the tests that write an input file with a few transactions of one asset (B1) and run an RP2 command on it, e.g.
 # rp2_us: the configuration, the header rows of the tables and the runner. The IN table has the fiat_in_no_fee and fiat_in_with_fee
-# columns too.
+# columns too, and the OUT table the crypto_out_with_fee column.
 
 import os
 import shutil
@@ -54,6 +54,7 @@ transaction_type = 5
 spot_price = 8
 crypto_out_no_fee = 7
 crypto_fee = 9
+crypto_out_with_fee = 10
 unique_id = 12
 notes = 13
 
@@ -99,7 +100,7 @@ OUT_HEADER: InputRow = [
     "Crypto Out No Fee",
     "Spot Price",
     "Crypto Fee",
-    "",
+    "Crypto Out With Fee",
     "",
     "Unique ID",
     "Notes",

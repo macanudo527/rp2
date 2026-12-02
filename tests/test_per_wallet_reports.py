@@ -605,23 +605,31 @@ class TestPerWalletReports(AbstractPerWalletTest):
                     self.assertAlmostEqual(sum(float(exchange_row[5]) for exchange_row in exchange_rows if exchange_row[1] == row[1]), float(row[4]))
 
     # A sale whose crypto_out_with_fee differs from crypto_out_no_fee + crypto_fee (both are input fields, and exchange rounding can make
-    # them differ): the tax computation and the wallet lots use crypto_out_with_fee, while balances use crypto_out_no_fee + crypto_fee. This
-    # used to stop the whole run with an internal error: now it's a warning, and the reports are generated from the lots.
-    # Example: buy 2 coins for $100 each, then sell with crypto_out_no_fee = 1, crypto_fee = 0.001 and crypto_out_with_fee = 1.00100001.
-    # The lots hold 0.99899999 coins (2 - 1.00100001), with $99.899999 of cost basis, while the balance is 0.999 (2 - 1 - 0.001).
-    def test_inconsistent_sale_amounts_are_a_warning(self) -> None:
+    # them differ): the input warns about it, and the tax computation, the wallet lots and the balances all use crypto_out_with_fee (R33 of
+    # the second review of eprbell/rp2#155). Example: buy 2 coins for $100 each, then sell with crypto_out_no_fee = 1, crypto_fee = 0.001
+    # and crypto_out_with_fee = 1.00100001. The lots and the balance hold 0.99899999 coins (2 - 1.00100001), with $99.899999 of cost basis.
+    # Before, balances used crypto_out_no_fee + crypto_fee (0.999 coins left), and a warning said that the lots didn't add up to the
+    # balance, while the input warning compared the coins with 2 decimals only and didn't fire.
+    def test_inconsistent_sale_amounts_use_the_stated_total(self) -> None:
         set_generation_language("en")
         configuration = _create_configuration()
-        input_data = self._create_input_data(
-            configuration,
-            [
-                _In("i1", "2025-01-02T00:00:00+00:00", "Coinbase", "Buy", "100", "2"),
-                _Out("o1", "2025-02-01T00:00:00+00:00", "Coinbase", "200", "1", "0.001", crypto_out_with_fee="1.00100001"),
-            ],
+        with self.assertLogs("rp2", level="WARNING") as input_logs:
+            input_data = self._create_input_data(
+                configuration,
+                [
+                    _In("i1", "2025-01-02T00:00:00+00:00", "Coinbase", "Buy", "100", "2"),
+                    _Out("o1", "2025-02-01T00:00:00+00:00", "Coinbase", "200", "1", "0.001", crypto_out_with_fee="1.00100001"),
+                ],
+            )
+        self.assertTrue(
+            any("crypto_out_with_fee != crypto_out_no_fee + crypto_fee: 1.00100001 != 1.001" in message for message in input_logs.output),
+            msg=str(input_logs.output),
         )
-        with self.assertLogs("rp2", level="WARNING") as logs:
+        with self.assertNoLogs("rp2", level="WARNING"):
             computed_data = compute_tax_per_wallet(configuration, self._create_accounting_engine(None), input_data)
-        self.assertTrue(any("the lots of Coinbase/Bob add up to 0.99899999" in message for message in logs.output), msg=str(logs.output))
+        balances: List[str] = [f"{balance.exchange}: {balance.final_balance}" for balance in computed_data.balance_set]
+        want_balances: List[str] = ["Coinbase: 0.99899999"]
+        self.assertEqual(balances, want_balances)
         wallet_lots = computed_data.wallet_lots
         assert wallet_lots is not None
         want_holdings: List[_Holding] = [_Holding("Coinbase", "i1", RP2Decimal("0.99899999"), RP2Decimal("99.899999"), "2025-01-02")]
