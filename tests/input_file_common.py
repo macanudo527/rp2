@@ -135,8 +135,9 @@ class RP2Run(NamedTuple):
 
 
 # Empties output_dir and writes there the input (a B1 sheet with the given IN, OUT and INTRA rows) and the configuration, with
-# US_COUNTRY_SECTION if per_wallet is True. Then runs command (e.g. ["rp2_us", "-m", "fifo"]) on them, with the given environment variables
-# added to those of the test, and returns the result. The reports are in output_dir/reports, with the name of output_dir as prefix.
+# country_section if per_wallet is True (e.g. to add an allocation rule to US_COUNTRY_SECTION). Then runs command (e.g.
+# ["rp2_us", "-m", "fifo"]) on them, with the given environment variables added to those of the test, and returns the result. The reports
+# are in output_dir/reports, with the name of output_dir as prefix.
 def run_rp2(
     output_dir: Path,
     in_rows: List[InputRow],
@@ -145,6 +146,7 @@ def run_rp2(
     per_wallet: bool = True,
     command: Sequence[str] = ("rp2_us", "-m", "fifo"),
     environment: Optional[Dict[str, str]] = None,
+    country_section: str = US_COUNTRY_SECTION,
 ) -> RP2Run:
     shutil.rmtree(output_dir, ignore_errors=True)
     output_dir.mkdir(parents=True)
@@ -157,7 +159,7 @@ def run_rp2(
     asset_2_rows: Dict[str, List[InputRow]] = {"B1": rows}
     write_ods_input(input_path, asset_2_rows)
     configuration_path: Path = output_dir / Path("config.ini")
-    configuration_path.write_text(GENERAL_SECTION + HEADER_SECTIONS + (US_COUNTRY_SECTION if per_wallet else ""), encoding="utf-8")
+    configuration_path.write_text(GENERAL_SECTION + HEADER_SECTIONS + (country_section if per_wallet else ""), encoding="utf-8")
     report_dir: Path = output_dir / Path("reports")
     prefix: str = f"{output_dir.name}_"
     result: CompletedProcess[str] = run(
