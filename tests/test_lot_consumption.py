@@ -38,7 +38,6 @@ from rp2.lot_consumption import LotPiece, TakeResult, pair_with_lots, take_lots
 from rp2.plugin.accounting_method.fifo import AccountingMethod as AccountingMethodFIFO
 from rp2.plugin.accounting_method.hifo import AccountingMethod as AccountingMethodHIFO
 from rp2.plugin.accounting_method.lifo import AccountingMethod as AccountingMethodLIFO
-from rp2.plugin.accounting_method.lofo import AccountingMethod as AccountingMethodLOFO
 from rp2.rp2_decimal import ZERO, RP2Decimal
 from rp2.rp2_error import RP2RuntimeError, RP2ValueError
 from rp2.tax_engine import compute_tax, compute_tax_per_wallet
@@ -486,21 +485,6 @@ class TestLotConsumption(AbstractPerWalletTest):
                 self.assertEqual(_pairings(universal), case.want_universal)
                 self.assertEqual(_pairings(per_wallet), case.want_per_wallet)
                 self.assertEqual(_holdings(per_wallet), case.want_holdings)
-
-    # A negative STAKING amount is not supported (R18 of the review): universal application reports the amount, whatever the accounting
-    # method. Before, methods that select the STAKING lot first (e.g. LIFO) reported "Total in-transaction crypto value < total taxable crypto
-    # value" instead. The history is the example of R18: ten coins bought, then a STAKING of minus one coin.
-    def test_negative_staking_is_reported_with_every_method(self) -> None:
-        configuration = _create_configuration()
-        transactions: List[object] = [
-            _In("i1", "2024-01-01T00:00:00+00:00", "Coinbase", "Buy", "100", "10"),
-            _In("s1", "2024-02-01T00:00:00+00:00", "Coinbase", "Staking", "100", "-1"),
-        ]
-        methods: List[AbstractAccountingMethod] = [AccountingMethodFIFO(), AccountingMethodLIFO(), AccountingMethodHIFO(), AccountingMethodLOFO()]
-        for method in methods:
-            with self.subTest(method=method.name):
-                with self.assertRaisesRegex(RP2ValueError, "Parameter 'taxable_event_amount' has non-positive value -1"):
-                    compute_tax(configuration, self._create_accounting_engine({1970: method}), self._create_input_data(configuration, transactions))
 
 
 if __name__ == "__main__":

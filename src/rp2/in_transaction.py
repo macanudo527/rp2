@@ -112,13 +112,21 @@ class InTransaction(AbstractTransaction):  # pylint: disable=too-many-public-met
 
         self.__exchange: str = configuration.type_check_exchange("exchange", exchange)
         self.__holder: str = configuration.type_check_holder("holder", holder)
-        self.__crypto_in: RP2Decimal
-        if self.transaction_type == TransactionType.STAKING:
-            # Staking income can be negative: in certain cases the protocol can remove from the stash rather than
-            # add to it (e.g. if the node stays offline too long).
-            self.__crypto_in = configuration.type_check_decimal("crypto_in", crypto_in)
-        else:
-            self.__crypto_in = configuration.type_check_positive_decimal("crypto_in", crypto_in, non_zero=True)
+        # An in-transaction adds units, so crypto_in must be positive, for STAKING too. RP2 1.6.0 let a STAKING in-transaction have a
+        # negative crypto_in, to record staking losses (#119), but the tax computation never supported it: it stopped later, with
+        # "Parameter 'taxable_event_amount' has non-positive value". Now such a row stops RP2 when the input is read, with an error that names
+        # its row and says how RP2 records a staking loss: as an out-transaction of type STAKING. Example: if the protocol takes 0.5 coins
+        # away from a node, the input has an OUT row of type STAKING with crypto_out_no_fee 0.5, not an IN row of type STAKING with crypto_in
+        # -0.5. A STAKING row with zero crypto_in stops with the same error.
+        self.__crypto_in: RP2Decimal = configuration.type_check_decimal("crypto_in", crypto_in)
+        if self.transaction_type == TransactionType.STAKING and self.__crypto_in <= ZERO:
+            unique_id_text: str = f" (unique id {self.unique_id})" if self.unique_id else ""
+            raise RP2ValueError(
+                f"{self.asset} {type(self).__name__} ({self.timestamp}, id {self.internal_id}): the STAKING in-transaction in row {self.row} of "
+                f"the {self.asset} input sheet{unique_id_text} has crypto_in {self.__crypto_in.normalize():f}, which is not supported: an "
+                "in-transaction must add units. Record a staking loss as an out-transaction of type STAKING"
+            )
+        configuration.type_check_positive_decimal("crypto_in", self.__crypto_in, non_zero=True)
         self.__crypto_fee: RP2Decimal = configuration.type_check_positive_decimal("crypto_fee", crypto_fee) if crypto_fee else ZERO
         self.__fiat_fee: RP2Decimal = configuration.type_check_positive_decimal("fiat_fee", fiat_fee) if fiat_fee else ZERO
 
