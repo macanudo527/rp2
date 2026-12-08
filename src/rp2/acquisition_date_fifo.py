@@ -17,7 +17,8 @@ from rp2.in_transaction import InTransaction
 from rp2.rp2_decimal import ZERO
 
 
-# FIFO variant used only in per-wallet application. The chronological FIFO plugin orders lots by their position in the lot list,
+# FIFO variant for per-wallet application, which the US per-wallet policy selects (see get_acquisition_date_accounting_method() and
+# USPerWalletPolicy). The chronological FIFO plugin orders lots by their position in the lot list,
 # which in a wallet is the order of arrival: a lot transferred into a wallet would then be treated as newer than the lots already
 # there, even when it was acquired earlier. Treas. Reg. §1.1012-1(j) orders units "from the earliest date on which units ... were
 # acquired by the taxpayer" and adds that "the date any units were transferred into the taxpayer's wallet is disregarded" ((j)(1) and

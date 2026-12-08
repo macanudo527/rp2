@@ -48,8 +48,9 @@ _EMPTY_TOTAL_CELL: _TotalCell = _TotalCell("", "default")
 
 
 # The opening allocation report: how the cost basis of the units held at the switch to per-wallet application was assigned to the wallets
-# that held them (Rev. Proc. 2024-28 global allocation, see OpeningAllocation and UnusedBasisAllocator). It shows the allocation as it was
-# made at the switch: transactions after the switch don't change it. It has a block of rows for each asset in these sheets:
+# that held them (with the allocation rule of the country, e.g. the US global allocation of Rev. Proc. 2024-28: see OpeningAllocation and
+# UnusedBasisAllocator). It shows the allocation as it was made at the switch: transactions after the switch don't change it. It has a block
+# of rows for each asset in these sheets:
 # - Summary: the switch instant in the tax time zone, the rule (allocation method, wallet order and the configuration fields they come from,
 #   or Automatic if only one wallet held units) and the totals that must match: the units of the unused lots, of the allocated pieces and
 #   of the wallets at the switch, and the cost basis of the unused lots and of the allocated pieces;

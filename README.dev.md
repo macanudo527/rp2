@@ -346,7 +346,9 @@ RP2 has built-in support for the US but it also has infrastructure to support ot
 * accepted accounting methods;
 * accepted report generators;
 * default language for the country;
-* application policy (`get_application_policy()`): the application modes (universal, per-wallet) allowed in each year and the default one. The default policy is universal application in every year; the US uses per-wallet application from 2025, configured in the `country.us` section of the config file (see [supported countries](docs/supported_countries.md#usa)).
+* application policy (`get_application_policy()`): the application modes (universal, per-wallet) allowed in each year and the default one. The default policy is universal application in every year; the US uses per-wallet application from 2025, configured in the `country.us` section of the config file (see [supported countries](docs/supported_countries.md#usa));
+* the rules of per-wallet application (`get_per_wallet_policy()`), for countries whose application policy allows it: an [AbstractPerWalletPolicy](src/rp2/per_wallet_policy.py) with the allocation rule at the switch (how the lots not yet used are assigned to the wallets, given the rule configured for the coin) and the method that orders the lots of a wallet. Shared code applies these rules with shared mechanics (lot matching, filling the wallets, reports) and never falls back to the rules of another country: a country that allows per-wallet application without returning its rules stops with an error. The US rules are in `USPerWalletPolicy` (us.py): the global allocation of Rev. Proc. 2024-28, and FIFO and LIFO by the acquisition date of the original lot;
+* transfer fee treatment (`get_transfer_fee_treatment()`): how the coins paid as the fee of a transfer between the taxpayer's own wallets are treated. RP2 supports `TransferFeeTreatment.DISPOSAL` for now (the fee coins are disposed of, with a gain or loss), which all the built-in plugins state.
 
  To add a new plugin follow this procedure:
 * add a new Python file to the `src/rp2/plugin/country/` directory and name it after the ISO 3166-1 alpha-2, 2-letter code for the country (e.g. us.py or jp.py);
@@ -357,7 +359,8 @@ RP2 has built-in support for the US but it also has infrastructure to support ot
 * `get_accounting_methods()` method returning a set of accounting methods that are accepted in the country (e.g. `{"fifo", "lifo", "hifo"}`);
 * `get_report_generators()`: method returning a set of report generators to use if the user doesn't specify them on the command line;
 * `get_default_generation_language()`: method returning the default language (in [ISO 639-1](https://en.wikipedia.org/wiki/List_of_ISO_639-1_codes) format) to use at report generation if the user doesn't specify it on the command line;
-* optionally, `is_long_term_capital_gain()` if the country measures the holding period differently from the default, and `get_application_policy()` if the country requires per-wallet application in some years (see the US plugin);
+* `get_transfer_fee_treatment()`: method returning how the country treats the fee of a transfer between the taxpayer's own wallets (e.g. `TransferFeeTreatment.DISPOSAL`). It has no default: RP2 doesn't assume the treatment of another country;
+* optionally, `is_long_term_capital_gain()` if the country measures the holding period differently from the default, and `get_application_policy()` if the country requires per-wallet application in some years, together with `get_per_wallet_policy()`, which returns the rules of per-wallet application in the country (see the US plugin);
 * `rp2_entry()` global function calling `rp2_main()` and passing it an instance of the new country class (in fact technically subclasses of `AbstractCountry` are entry points, not plugins).
 
 As an example see the [us.py](src/rp2/plugin/country/us.py) file.

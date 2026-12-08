@@ -34,11 +34,12 @@ class UnusedLot(NamedTuple):
         return self.acquired_lot.fiat_in_with_fee * self.amount / self.acquired_lot.crypto_in
 
 
-# The opening allocation of one asset at the switch to per-wallet application (Rev. Proc. 2024-28 global allocation, see
-# UnusedBasisAllocator), recorded before any later transaction changes what the wallets hold. It contains:
+# The opening allocation of one asset at the switch to per-wallet application (with the allocation rule of the country, e.g. the US global
+# allocation of Rev. Proc. 2024-28: see UnusedBasisAllocator), recorded before any later transaction changes what the wallets hold. It
+# contains:
 # - what each wallet held at the switch (its opening balance) and the unused lots;
 # - the rule that was applied: the allocation method that sorts the unused lots and the order in which the wallets are filled, or the
-#   automatic allocation if only one wallet held units (there is nothing to choose then);
+#   automatic allocation that the country chose (in the US, if only one wallet held units: there is nothing to choose then);
 # - the allocated lot pieces: one artificial InTransaction per piece of an unused lot that went to a wallet, with the same per-unit cost basis
 #   and acquisition date as the lot (its from_lot).
 # The opening allocation report shows it (see plugin/report/opening_allocation.py).

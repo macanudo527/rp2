@@ -65,12 +65,13 @@ def _get_iana_timezone(name: str) -> ZoneInfo:
 class PerWalletConfiguration:
     # IANA time zone (e.g. America/New_York) in which the start of the first per-wallet year is measured.
     timezone_name: str
-    # Rev. Proc. 2024-28 global allocation of unused basis: accounting method used to order the unused lots (e.g. fifo) and order in
-    # which wallets are filled with them (only needed if more than one wallet holds funds at the switch).
+    # The allocation rule configured for the switch, which the country's per-wallet policy applies (e.g. the US global allocation of Rev.
+    # Proc. 2024-28): accounting method used to order the unused lots (e.g. fifo) and order in which wallets are filled with them (in the
+    # US, only needed if more than one wallet holds funds at the switch).
     unused_basis_allocation_method: Optional[str] = None
     unused_basis_allocation_wallet_order: Tuple[Account, ...] = ()
-    # Per-asset overrides of the two fields above: Rev. Proc. 2024-28 (sections 4.01(4) and 5.02(6)) applies the safe harbor to each type
-    # of digital asset separately, so each asset can have its own allocation rule (e.g. a wallet order based on its own balances).
+    # Per-asset overrides of the two fields above, so that each asset can have its own allocation rule (e.g. a wallet order based on its own
+    # balances): in the US, Rev. Proc. 2024-28 (sections 4.01(4) and 5.02(6)) applies the safe harbor to each type of digital asset separately.
     # They are read-only views of private copies (see __post_init__()).
     asset_2_unused_basis_allocation_method: Mapping[str, str] = field(default_factory=dict)
     asset_2_unused_basis_allocation_wallet_order: Mapping[str, Tuple[Account, ...]] = field(default_factory=dict)

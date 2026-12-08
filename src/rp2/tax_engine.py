@@ -325,9 +325,9 @@ def _get_unused_lots(universal_input_data: InputData, gain_loss_list: List[GainL
     return result
 
 
-# At the switch the wallets must hold the units of the unused lots (Rev. Proc. 2024-28 allocates unused basis to "the same number of
-# remaining digital asset units"): a mismatch means the input is inconsistent. A negative balance is also an error here, even when -n allows
-# negative balances: per-wallet application can't start from a wallet that holds less than nothing.
+# At the switch the wallets must hold the units of the unused lots, which are assigned to them (e.g. in the US, Rev. Proc. 2024-28 allocates
+# unused basis to "the same number of remaining digital asset units"): a mismatch means the input is inconsistent. A negative balance is
+# also an error here, even when -n allows negative balances: per-wallet application can't start from a wallet that holds less than nothing.
 # The units are compared with RP2Decimal's precision (13 decimals), the one of the gain/loss computation (see lot_consumption.take_lots())
 # and of the allocation (see UnusedBasisAllocator), which then can fill every wallet with the unused lots and allocate all of them.
 # Amounts with more than 13 decimals (possible only through the Python API: the input parser reads 11) can leave a difference above

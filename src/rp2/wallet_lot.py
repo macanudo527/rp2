@@ -23,7 +23,7 @@ from rp2.rp2_error import RP2TypeError, RP2ValueError
 
 
 # In per-wallet application, the units of one lot that one wallet holds at a given moment (e.g. the date of a report). This is the wallet's
-# own inventory: each wallet has its own lots, with their own cost basis and acquisition dates (Treas. Reg. §1.1012-1(j)).
+# own inventory: each wallet has its own lots, with their own cost basis and acquisition dates (e.g. in the US, Treas. Reg. §1.1012-1(j)).
 # - lot is the lot as the wallet holds it: an input lot, a lot allocated to the wallet at the switch to per-wallet application, or a lot
 #   created by a transfer into the wallet. Its original_lot is the input lot it comes from (the source reference shown in reports).
 # - amount is how many units of the lot the wallet holds: a lot can be partly sold or partly moved to other wallets.

@@ -242,7 +242,7 @@ class Generator(AbstractODSGenerator):
 
             wallet_lots: Optional[List[WalletLot]] = computed_data.wallet_lots
             if wallet_lots is not None:
-                # Per-wallet application: every wallet holds its own lots, with their own cost basis (Treas. Reg. §1.1012-1(j)), so the
+                # Per-wallet application: every wallet holds its own lots, with their own cost basis (e.g. in the US, Treas. Reg. §1.1012-1(j)), so the
                 # cost basis of a wallet is the cost basis of the lots it holds at to_date, and balances are their units.
                 # Example: buy 1 unit for $100 in wallet A and 1 unit for $1,000 in wallet B. A's cost basis is $100 and B's is $1,000 (the
                 # universal computation below would give each wallet half of the $1,100 total, $550).
