@@ -135,7 +135,8 @@ class RP2Run(NamedTuple):
         return self.report_dir / Path(f"{self.prefix}fifo_{report_name}.ods")
 
 
-# Empties output_dir and writes there the input (a B1 sheet with the given IN, OUT and INTRA rows) and the configuration, with
+# Empties output_dir and writes there the input (a B1 sheet with the given IN, OUT and INTRA rows, and a sheet for each asset of
+# other_asset_2_in_rows, with those IN rows) and the configuration, with
 # country_section if per_wallet is True (e.g. to add an allocation rule to US_COUNTRY_SECTION). Then runs command (e.g.
 # ["rp2_us", "-m", "fifo"]) on them, with the given environment variables added to those of the test, and returns the result. The reports
 # are in output_dir/reports, with the name of output_dir as prefix.
@@ -148,6 +149,7 @@ def run_rp2(
     command: Sequence[str] = ("rp2_us", "-m", "fifo"),
     environment: Optional[Dict[str, str]] = None,
     country_section: str = US_COUNTRY_SECTION,
+    other_asset_2_in_rows: Optional[Dict[str, List[InputRow]]] = None,
 ) -> RP2Run:
     shutil.rmtree(output_dir, ignore_errors=True)
     output_dir.mkdir(parents=True)
@@ -158,9 +160,12 @@ def run_rp2(
         rows.extend([["INTRA"], INTRA_HEADER, *intra_rows, ["TABLE END"]])
     input_path: Path = output_dir / Path("input.ods")
     asset_2_rows: Dict[str, List[InputRow]] = {"B1": rows}
+    for asset, asset_in_rows in (other_asset_2_in_rows or {}).items():
+        asset_2_rows[asset] = [["IN"], IN_HEADER, *asset_in_rows, ["TABLE END"]]
     write_ods_input(input_path, asset_2_rows)
     configuration_path: Path = output_dir / Path("config.ini")
-    configuration_path.write_text(GENERAL_SECTION + HEADER_SECTIONS + (country_section if per_wallet else ""), encoding="utf-8")
+    general_section: str = GENERAL_SECTION.replace("assets = B1", f"assets = {', '.join(asset_2_rows)}")
+    configuration_path.write_text(general_section + HEADER_SECTIONS + (country_section if per_wallet else ""), encoding="utf-8")
     report_dir: Path = output_dir / Path("reports")
     prefix: str = f"{output_dir.name}_"
     result: CompletedProcess[str] = run(

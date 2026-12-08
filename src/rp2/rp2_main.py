@@ -31,6 +31,7 @@ from rp2.abstract_report_generator import AbstractReportGenerator
 from rp2.abstract_transaction import AbstractTransaction
 from rp2.accounting_engine import AccountingEngine, get_accounting_method_years
 from rp2.accounting_method_loader import ACCOUNTING_METHOD_PACKAGE, load_accounting_method
+from rp2.application_policy import ApplicationMode
 from rp2.balance import CRYPTO_BALANCE_DECIMAL_MASK, BalanceSet
 from rp2.computed_data import ComputedData
 from rp2.configuration import MAX_DATE, MIN_DATE, REPORT_GENERATOR_PACKAGE, Configuration
@@ -140,6 +141,9 @@ def _rp2_main_internal(country: AbstractCountry) -> None:  # pylint: disable=too
             asset_2_input_data[asset] = input_data
         _check_accounting_method_years(years_2_accounting_method_names, asset_2_input_data)
         report_end_date = _get_report_end_date(configuration, asset_2_input_data)
+        LOGGER.info("Report end: %s (%s)", report_end_date, _describe_report_end(configuration, args.asset))
+        if args.asset:
+            _warn_if_report_ends_before_the_switch(configuration, country, asset_2_input_data[args.asset], report_end_date)
         asset_2_per_wallet_start_year: Dict[str, Optional[int]] = {}
         for asset in assets:
             asset_2_per_wallet_start_year[asset] = _get_per_wallet_start_year(configuration, country, asset_2_input_data[asset], report_end_date)
@@ -249,6 +253,50 @@ def _get_report_end_date(configuration: Configuration, asset_2_input_data: Dict[
     if configuration.to_date < MAX_DATE:
         return configuration.to_date
     return max((transaction.tax_date for input_data in asset_2_input_data.values() for transaction in _get_transactions(input_data)), default=MIN_DATE)
+
+
+# Where the end of the report comes from, for the log: e.g. "the last transaction of B1, the asset selected with -a".
+def _describe_report_end(configuration: Configuration, selected_asset: Optional[str]) -> str:
+    if configuration.to_date < MAX_DATE:
+        return "the -t date"
+    if selected_asset:
+        return f"the last transaction of {selected_asset}, the asset selected with -a"
+    return "the last transaction of the input"
+
+
+# With -a and without -t, the report ends on the date of the last transaction of the selected asset (see _get_report_end_date()), so it can
+# end earlier than a report of all the assets. If it ends before the first year of per-wallet application of the country (the switch) while
+# the asset still holds units, a report of all the assets (or one with -t) could reach the switch and assign these units to the wallets that
+# hold them, while this report uses universal application only: the user is warned. The review of eprbell/rp2#155 (R10) decided to keep
+# this behavior of -a. Example (US): the last transaction of B1 is in June 2024 and B2 has transactions in 2025. rp2_us -a B1 ends in June
+# 2024 and uses universal application, while a report of both assets assigns the units of B1 to the wallets that hold them on January 1st,
+# 2025.
+def _warn_if_report_ends_before_the_switch(configuration: Configuration, country: AbstractCountry, input_data: InputData, report_end_date: date) -> None:
+    if configuration.to_date < MAX_DATE:
+        return
+    switch_years = sorted(
+        period.start_year
+        for period in country.get_application_policy().periods
+        if ApplicationMode.PER_WALLET in period.allowed_modes and period.start_year > report_end_date.year
+    )
+    if not switch_years:
+        return
+    balance = RP2Decimal(sum((balance.final_balance for balance in BalanceSet(configuration, input_data, report_end_date)), ZERO))
+    if balance <= ZERO or RP2Decimal.is_equal_within_precision(balance, ZERO, CRYPTO_BALANCE_DECIMAL_MASK):
+        return
+    switch = date(switch_years[0], 1, 1)
+    LOGGER.warning(
+        "%s: the report ends on %s, the date of the last transaction of %s (with -a and without -t), before per-wallet application starts "
+        "on %s, and %s %s are still held then: this report uses universal application only. A report of all the assets, or one with -t on %s "
+        "or later, can reach the switch and assign these units to the wallets that hold them",
+        input_data.asset,
+        report_end_date,
+        input_data.asset,
+        switch,
+        f"{balance.normalize():f}",
+        input_data.asset,
+        switch,
+    )
 
 
 # Tax years of the report in which the asset needs an application mode: the years of its transactions up to the end of the report and, if
