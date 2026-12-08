@@ -56,6 +56,8 @@ class _In(NamedTuple):
     crypto_in: str
     fiat_fee: Optional[str] = None
     holder: str = "Bob"
+    # Optional input field: if None, it's fiat_in_no_fee + fiat_fee.
+    fiat_in_with_fee: Optional[str] = None
 
 
 class _Out(NamedTuple):
@@ -208,6 +210,7 @@ class AbstractPerWalletTest(unittest.TestCase):
                         RP2Decimal(transaction.spot_price),
                         RP2Decimal(transaction.crypto_in),
                         fiat_fee=RP2Decimal(transaction.fiat_fee) if transaction.fiat_fee else None,
+                        fiat_in_with_fee=RP2Decimal(transaction.fiat_in_with_fee) if transaction.fiat_in_with_fee else None,
                         row=row,
                         unique_id=transaction.unique_id,
                     )

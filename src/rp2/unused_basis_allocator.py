@@ -23,7 +23,7 @@ from rp2.logger import LOGGER
 from rp2.opening_allocation import OpeningAllocation, UnusedLot
 from rp2.per_wallet_policy import get_per_wallet_policy
 from rp2.rp2_decimal import ZERO, RP2Decimal
-from rp2.rp2_error import RP2TypeError, RP2ValueError
+from rp2.rp2_error import RP2RuntimeError, RP2TypeError, RP2ValueError
 
 
 # UnusedBasisAllocator implements the transition from universal to per-wallet application: it assigns the lots that are still unused (under
@@ -104,6 +104,7 @@ class UnusedBasisAllocator:
 
         sorted_unused_lots = sorted(self.__unused_lots, key=unused_lot_sort_key)
         allocated_lots = self._fill_wallets(wallet_order, sorted_unused_lots)
+        self._check_allocated_basis(sorted_unused_lots, allocated_lots)
         LOGGER.info(
             "%s: unused basis allocation at %s: allocated %d lot pieces to %d wallets",
             self.__asset,
@@ -151,6 +152,22 @@ class UnusedBasisAllocator:
                     lot_index += 1
                     lot_amount_left = sorted_unused_lots[lot_index].amount if lot_index < len(sorted_unused_lots) else ZERO
         return result
+
+    # The allocated lot pieces must have the cost basis of the unused lots, at RP2's precision (13 decimals), like their units (see
+    # tax_engine._check_balances_match_unused_lots()): matching units don't prove that the basis matches. Each piece gets its share of the
+    # cost basis of its lot (see InTransaction.create_derived_lot()), so a mismatch is a bug: before R19 a piece of a lot with a stated
+    # total got its share of fiat_in_no_fee + fiat_fee instead. Example: 1 coin bought at $100 plus a $1 fee, with a stated total of $105,
+    # has $105 of unused basis, but its piece got $101.
+    def _check_allocated_basis(self, unused_lots: List[UnusedLot], allocated_lots: List[InTransaction]) -> None:
+        unused_cost_basis = RP2Decimal(sum((unused_lot.cost_basis for unused_lot in unused_lots), ZERO))
+        allocated_cost_basis = RP2Decimal(sum((lot.fiat_in_with_fee for lot in allocated_lots), ZERO))
+        if allocated_cost_basis != unused_cost_basis:
+            units = RP2Decimal(sum((lot.crypto_in for lot in allocated_lots), ZERO))
+            raise RP2RuntimeError(
+                f"Internal error: {self.__asset}: the lot pieces allocated at the switch to per-wallet application ({self.__switch_timestamp}) "
+                f"have a cost basis of {allocated_cost_basis.normalize():f}, but the unused lots have {unused_cost_basis.normalize():f} (their "
+                f"units match: {units.normalize():f})"
+            )
 
     # Creates the artificial InTransaction that holds a piece of an unused lot in a wallet: a derived lot (see
     # InTransaction.create_derived_lot()) with the same per-unit basis (purchase fees included) and acquisition date as the original lot,
