@@ -21,7 +21,7 @@ import unittest
 from configparser import ConfigParser
 from datetime import datetime, timedelta, timezone
 from tempfile import NamedTemporaryFile, TemporaryDirectory
-from typing import Dict, Optional
+from typing import Dict, Optional, Set
 
 from dateutil.tz import tzoffset, tzutc
 
@@ -487,6 +487,48 @@ class TestConfiguration(unittest.TestCase):  # pylint: disable=too-many-public-m
             self._test_config(config)
 
         config[Keyword.ACCOUNTING_METHODS.value] = {"1970": "hifo", "2020": "lifo"}
+
+    # R10 of the second review of eprbell/rp2#155: the generators field of the general section is read (before, RP2 looked for a section named
+    # generators, so the field was ignored), and its names are resolved to the modules of the report generators of the country: by module
+    # name, by name in the package of the report generators (like the defaults of the country) or by short name. An unknown generator, and
+    # an unknown field of the general section (INPUT-12), are errors.
+    def test_general_section_fields(self) -> None:
+        config = ConfigParser()
+        config.read("./config/test_data.ini")
+        package: str = "rp2.plugin.report"
+        want_defaults: Set[str] = {f"{package}.open_positions", f"{package}.opening_allocation", f"{package}.rp2_full_report", f"{package}.us.tax_report_us"}
+        self.assertEqual(self._test_config(config).generators, want_defaults)
+        for country, names, want_generators in [
+            (US(), "open_positions", {f"{package}.open_positions"}),
+            (US(), "tax_report_us, us.tax_report_us", {f"{package}.us.tax_report_us"}),
+            (US(), f"{package}.rp2_full_report, opening_allocation", {f"{package}.rp2_full_report", f"{package}.opening_allocation"}),
+            (JP(), "tax_report_jp, open_positions", {f"{package}.jp.tax_report_jp", f"{package}.open_positions"}),
+        ]:
+            with self.subTest(country=country.country_iso_code, names=names):
+                config[Keyword.GENERAL.value][Keyword.GENERATORS.value] = names
+                self.assertEqual(self._test_config(config, country).generators, want_generators)
+
+        # The generators of another country, and modules that aren't generators, are unknown.
+        for country, names, unknown_name, available in [
+            (US(), "open_positions, tax_report_uss", "tax_report_uss", "open_positions, opening_allocation, rp2_full_report, us.tax_report_us"),
+            (JP(), "tax_report_us", "tax_report_us", "jp.tax_report_jp, open_positions, opening_allocation, rp2_full_report"),
+            (ES(), "abstract_ods_generator", "abstract_ods_generator", "open_positions, opening_allocation, rp2_full_report"),
+        ]:
+            with self.subTest(country=country.country_iso_code, names=names):
+                config[Keyword.GENERAL.value][Keyword.GENERATORS.value] = names
+                with self.assertRaisesRegex(
+                    RP2ValueError,
+                    f"unknown report generator '{unknown_name}' in field 'generators' of section 'general' \\(available for "
+                    f"rp2_{country.country_iso_code}: {available}\\)",
+                ):
+                    self._test_config(config, country)
+
+        del config[Keyword.GENERAL.value][Keyword.GENERATORS.value]
+        config[Keyword.GENERAL.value]["generatorz"] = "open_positions"
+        with self.assertRaisesRegex(
+            RP2ValueError, "invalid field 'generatorz' in section 'general' \\(its fields are: assets, exchanges, generators, holders\\)"
+        ):
+            self._test_config(config)
 
     # R22 of the second review of eprbell/rp2#155: the methods of the accounting_methods section must be accounting methods of the country, like
     # the one given with -m. Before, they were loaded without this check: e.g. rp2_es with "2024 = hifo" used HIFO, although Spain only accepts

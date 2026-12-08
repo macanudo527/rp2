@@ -136,8 +136,9 @@ class RP2Run(NamedTuple):
 
 
 # Empties output_dir and writes there the input (a B1 sheet with the given IN, OUT and INTRA rows, and a sheet for each asset of
-# other_asset_2_in_rows, with those IN rows) and the configuration, with country_section if per_wallet is True (e.g. to add an allocation
-# rule to US_COUNTRY_SECTION). Returns the paths of the configuration and of the input.
+# other_asset_2_in_rows, with those IN rows) and the configuration, with general_fields added to the general section (e.g.
+# "generators = open_positions\n") and country_section if per_wallet is True (e.g. to add an allocation rule to US_COUNTRY_SECTION).
+# Returns the paths of the configuration and of the input.
 def write_rp2_input(
     output_dir: Path,
     in_rows: List[InputRow],
@@ -146,6 +147,7 @@ def write_rp2_input(
     per_wallet: bool = True,
     country_section: str = US_COUNTRY_SECTION,
     other_asset_2_in_rows: Optional[Dict[str, List[InputRow]]] = None,
+    general_fields: str = "",
 ) -> Tuple[Path, Path]:
     shutil.rmtree(output_dir, ignore_errors=True)
     output_dir.mkdir(parents=True)
@@ -161,7 +163,7 @@ def write_rp2_input(
     write_ods_input(input_path, asset_2_rows)
     configuration_path: Path = output_dir / Path("config.ini")
     general_section: str = GENERAL_SECTION.replace("assets = B1", f"assets = {', '.join(asset_2_rows)}")
-    configuration_path.write_text(general_section + HEADER_SECTIONS + (country_section if per_wallet else ""), encoding="utf-8")
+    configuration_path.write_text(general_section + general_fields + HEADER_SECTIONS + (country_section if per_wallet else ""), encoding="utf-8")
     return configuration_path, input_path
 
 
@@ -178,8 +180,11 @@ def run_rp2(
     environment: Optional[Dict[str, str]] = None,
     country_section: str = US_COUNTRY_SECTION,
     other_asset_2_in_rows: Optional[Dict[str, List[InputRow]]] = None,
+    general_fields: str = "",
 ) -> RP2Run:
-    configuration_path, input_path = write_rp2_input(output_dir, in_rows, out_rows, intra_rows, per_wallet, country_section, other_asset_2_in_rows)
+    configuration_path, input_path = write_rp2_input(
+        output_dir, in_rows, out_rows, intra_rows, per_wallet, country_section, other_asset_2_in_rows, general_fields
+    )
     report_dir: Path = output_dir / Path("reports")
     prefix: str = f"{output_dir.name}_"
     result: CompletedProcess[str] = run(

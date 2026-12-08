@@ -16,7 +16,9 @@ import json
 from configparser import ConfigParser, SectionProxy
 from datetime import date, datetime
 from enum import Enum
+from importlib import import_module
 from pathlib import Path
+from pkgutil import iter_modules
 from threading import Lock
 from typing import Any, Dict, List, Optional, Set, Tuple
 from zoneinfo import ZoneInfo
@@ -77,6 +79,15 @@ class Keyword(Enum):
     UNUSED_BASIS_ALLOCATION_METHOD = "unused_basis_allocation_method"
     UNUSED_BASIS_ALLOCATION_WALLET_ORDER = "unused_basis_allocation_wallet_order"
 
+
+# Fields of the general section (generators is optional): another field is an error, so that a misspelled one (e.g. generatorz) isn't
+# ignored.
+_GENERAL_FIELDS: Set[str] = {
+    Keyword.ASSETS.value,
+    Keyword.EXCHANGES.value,
+    Keyword.GENERATORS.value,
+    Keyword.HOLDERS.value,
+}
 
 # Fields of the country section ([country.<country code>], e.g. [country.us]) that configure per-wallet application: they are only valid
 # for countries whose application policy allows it.
@@ -206,11 +217,19 @@ class Configuration:  # pylint: disable=too-many-public-methods
                 if normalized_section_name == Keyword.GENERAL.value:
                     if self.__assets or self.__exchanges or self.__holders:
                         raise RP2ValueError(f"{configuration_path}: section '{normalized_section_name}' found multiple times in configuration file")
+                    for field_name in ini_configuration[section_name]:
+                        if field_name not in _GENERAL_FIELDS:
+                            raise RP2ValueError(
+                                f"{configuration_path}: invalid field '{field_name}' in section '{section_name}' (its fields are: "
+                                f"{', '.join(sorted(_GENERAL_FIELDS))})"
+                            )
                     self.__assets = self._validate_string_set(Keyword.ASSETS.value, ini_configuration[section_name], configuration_path)
                     self.__exchanges = self._validate_string_set(Keyword.EXCHANGES.value, ini_configuration[section_name], configuration_path)
                     self.__holders = self._validate_string_set(Keyword.HOLDERS.value, ini_configuration[section_name], configuration_path)
-                    if Keyword.GENERATORS.value in ini_configuration:
-                        self.__generators = self._validate_string_set(Keyword.GENERATORS.value, ini_configuration[section_name], configuration_path)
+                    if Keyword.GENERATORS.value in ini_configuration[section_name]:
+                        self.__generators = self._get_generator_modules(
+                            self._validate_string_set(Keyword.GENERATORS.value, ini_configuration[section_name], configuration_path), configuration_path
+                        )
                 elif normalized_section_name == Keyword.IN_HEADER.value:
                     if self.__in_header:
                         raise RP2ValueError(f"{configuration_path}: section '{normalized_section_name}' found multiple times in configuration file")
@@ -285,6 +304,40 @@ class Configuration:  # pylint: disable=too-many-public-methods
                 raise RP2ValueError(f"{configuration_path}: field '{field_name}' in section '{section.name}' contains duplicate elements: {element}")
             result.add(element)
         return set(list_as_values)
+
+    # The module names of the report generators of the generators field (the command line runs the generators of those modules). A
+    # generator can be named by its module name (e.g. rp2.plugin.report.us.tax_report_us), by its name in the package of the report
+    # generators, like the default generators of the country (e.g. us.tax_report_us or open_positions), or, for a generator of the country,
+    # by the last part of that name (e.g. tax_report_us). Like the command line, only the generators of the package and of the country's
+    # subpackage (e.g. rp2.plugin.report.us for rp2_us) can be used: another name is an error, which lists the available generators.
+    def _get_generator_modules(self, generator_names: Set[str], configuration_path: str) -> Set[str]:
+        name_2_module_name: Dict[str, str] = {}
+        available_names: List[str] = []
+        for package_name in (REPORT_GENERATOR_PACKAGE, f"{REPORT_GENERATOR_PACKAGE}.{self.__country.country_iso_code}"):
+            try:
+                package = import_module(package_name)
+            except ModuleNotFoundError:
+                # The country has no generators of its own.
+                continue
+            for *_, module_name, is_package in iter_modules(package.__path__, f"{package_name}."):
+                # Modules without a Generator class (e.g. abstract_ods_generator) aren't generators.
+                if is_package or not hasattr(import_module(module_name), "Generator"):
+                    continue
+                name: str = module_name[len(REPORT_GENERATOR_PACKAGE) + 1 :]
+                available_names.append(name)
+                name_2_module_name[module_name] = module_name
+                name_2_module_name[name] = module_name
+                # The generators of the package come first: a short name of the country can't take their names.
+                name_2_module_name.setdefault(name.rsplit(".", 1)[-1], module_name)
+        result: Set[str] = set()
+        for generator_name in sorted(generator_names):
+            if generator_name not in name_2_module_name:
+                raise RP2ValueError(
+                    f"{configuration_path}: unknown report generator '{generator_name}' in field '{Keyword.GENERATORS.value}' of section "
+                    f"'{Keyword.GENERAL.value}' (available for rp2_{self.__country.country_iso_code}: {', '.join(sorted(available_names))})"
+                )
+            result.add(name_2_module_name[generator_name])
+        return result
 
     def _validate_header_section(self, section: SectionProxy, normalized_section_name: str, configuration_path: str) -> Dict[str, int]:
         if not section:
@@ -486,6 +539,8 @@ class Configuration:  # pylint: disable=too-many-public-methods
     def assets(self) -> Set[str]:
         return self.__assets
 
+    # The module names of the report generators to run: the default ones of the country, or those of the generators field of the general
+    # section (e.g. rp2.plugin.report.open_positions).
     @property
     def generators(self) -> Set[str]:
         return self.__generators
