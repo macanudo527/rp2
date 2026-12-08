@@ -22,14 +22,18 @@
 # The model below is a direct, simple simulation of the documented rules (docs/user_faq.md, "How Do I Use Per-Wallet Application?"):
 # - before the switch, one pool of lots: every disposal (a sale with its fee, the fee of a transfer) takes coins from the lots acquired up to
 #   its time, in the order of the method of its tax year: FIFO oldest first, LIFO newest first, HIFO highest price first, LOFO lowest price
-#   first. Transactions at the same instant are taken in this order: acquisitions, sales, transfers, then input row;
+#   first, HIFO_BASIS highest cost per coin (purchase fee included) first, LOFO_BASIS lowest cost per coin first. Lots that tie in this order
+#   are taken oldest first, then lowest row first (LIFO: newest first, then highest row first). Transactions at the same instant are taken
+#   in this order: acquisitions, sales, transfers, then input row;
 # - at the switch, the lots not yet used are sorted with the allocation method and assigned to the wallets in the configured order, each
 #   wallet up to the coins it holds then (all to the one wallet that holds coins, if there's only one);
 # - after the switch, each wallet has its own lots: a sale takes coins from its own wallet; a transfer takes the coins it sends from its
 #   own wallet, pays the fee with the first of them and moves the rest, with their lots (cost and date), to the destination. Transactions at
 #   the same instant are taken in this order: acquisitions, transfers, sales, then input row.
 # It doesn't share code with RP2's engine: it uses lists and dictionaries instead of heaps, artificial transactions and accounting method
-# plugins. Lots never tie in the order of a method (purchases have distinct timestamps and prices), so the model needs no tie-breaking rule.
+# plugins. Lots can tie in the order of a method (purchases at the same instant or at the same price): after the switch too, the model breaks
+# ties with the acquisition instant and the row of the input lot, as RP2 does with the original lot of each piece (R13 and R08 of the second
+# review of eprbell/rp2#155). The model doesn't split lots into pieces: a wallet holds coins of an input lot.
 #
 # What is compared (always up to the report's to date):
 # - every disposal: how many coins of which lot it used, and their cost basis;
@@ -69,8 +73,10 @@ from rp2.out_transaction import OutTransaction
 from rp2.per_wallet_configuration import PerWalletConfiguration
 from rp2.plugin.accounting_method.fifo import AccountingMethod as AccountingMethodFIFO
 from rp2.plugin.accounting_method.hifo import AccountingMethod as AccountingMethodHIFO
+from rp2.plugin.accounting_method.hifo_basis import AccountingMethod as AccountingMethodHIFOBasis
 from rp2.plugin.accounting_method.lifo import AccountingMethod as AccountingMethodLIFO
 from rp2.plugin.accounting_method.lofo import AccountingMethod as AccountingMethodLOFO
+from rp2.plugin.accounting_method.lofo_basis import AccountingMethod as AccountingMethodLOFOBasis
 from rp2.plugin.country.us import US
 from rp2.plugin.report.open_positions import Generator as OpenPositionsGenerator
 from rp2.plugin.report.opening_allocation import Generator as OpeningAllocationGenerator
@@ -91,6 +97,8 @@ _METHODS: Dict[str, AbstractAccountingMethod] = {
     "lifo": AccountingMethodLIFO(),
     "hifo": AccountingMethodHIFO(),
     "lofo": AccountingMethodLOFO(),
+    "hifo_basis": AccountingMethodHIFOBasis(),
+    "lofo_basis": AccountingMethodLOFOBasis(),
 }
 _EARN_TYPES = {"Income", "Staking"}
 # Amounts are multiples of 0.001, to exercise lot splitting with non-integer amounts.
@@ -137,9 +145,9 @@ def _amount(draw: st.DrawFn, maximum: RP2Decimal) -> RP2Decimal:
 
 
 # Random valid histories: no wallet ever goes negative, in the order in which transactions are processed after the switch. Instants are
-# distinct and increasing, except that a transfer or sale can happen at the same instant as the previous transaction, if it comes after
-# it in the per-wallet order (e.g. a purchase and a sale, a transfer and a sale): so generation order and processing order are the same.
-# Purchases always have their own instant and a distinct price, so that no two lots tie in the order of any method.
+# distinct and increasing, except that a transaction can happen at the same instant as the previous one, if it comes after it in the
+# per-wallet order (e.g. two purchases, a purchase and a sale, a transfer and a sale): so generation order and processing order are the
+# same. A purchase sometimes has the price of an earlier one: with purchases at the same instant, lots tie in the order of the methods.
 @st.composite
 def _histories(draw: st.DrawFn, report_after_switch: bool = False) -> _History:
     step_count = draw(st.integers(min_value=3, max_value=20))
@@ -147,15 +155,19 @@ def _histories(draw: st.DrawFn, report_after_switch: bool = False) -> _History:
     offsets = sorted(draw(st.lists(st.integers(min_value=0, max_value=hours), min_size=step_count, max_size=step_count, unique=True)))
     balances: Dict[Account, RP2Decimal] = {account: ZERO for account in _ACCOUNTS}
     last_sender: Dict[Account, Account] = {}
+    purchase_prices: List[RP2Decimal] = []
     steps: List[_Step] = []
     for index, offset in enumerate(offsets):
         funded = [account for account in _ACCOUNTS if balances[account] >= _QUANTUM * RP2Decimal("2")]
         kind = draw(st.sampled_from(["in", "in", "out", "intra", "intra"])) if funded else "in"
         timestamp = _FIRST_INSTANT + timedelta(hours=offset)
-        if kind != "in" and steps and _PER_WALLET_RANK[kind] >= _PER_WALLET_RANK[steps[-1].kind] and draw(st.integers(0, 3)) == 0:
+        if steps and _PER_WALLET_RANK[kind] >= _PER_WALLET_RANK[steps[-1].kind] and draw(st.integers(0, 3)) == 0:
             timestamp = steps[-1].timestamp
         price = RP2Decimal(draw(st.integers(min_value=1, max_value=500))) + RP2Decimal(index) / RP2Decimal("1000")
         if kind == "in":
+            if purchase_prices and draw(st.integers(0, 3)) == 0:
+                price = draw(st.sampled_from(purchase_prices))
+            purchase_prices.append(price)
             account = draw(st.sampled_from(_ACCOUNTS))
             amount = _amount(draw, RP2Decimal("10"))
             transaction_type = draw(st.sampled_from(["Buy", "Buy", "Buy", "Income", "Staking"]))
@@ -257,16 +269,21 @@ class _ModelResult(NamedTuple):
     wallet_balances: Dict[Account, RP2Decimal]
 
 
-# Order of lots for a method: the lot with the smallest key is used first (lots with the same key keep their order).
-def _lot_order(method: str, lot: _Lot) -> RP2Decimal:
+# Order of lots for a method: the lot with the smallest key is used first. The key is the feature of the method (none for FIFO and LIFO),
+# then the tie rule: the acquisition instant, then the row (both reversed for LIFO). Example: two lots bought at the same instant and price
+# are taken in the order of their rows with HIFO.
+def _lot_order(method: str, lot: _Lot) -> Tuple[RP2Decimal, RP2Decimal, int]:
     instant = RP2Decimal(repr(lot.timestamp.timestamp()))
-    if method == "fifo":
-        return instant
     if method == "lifo":
-        return -instant
-    if method == "hifo":
-        return -lot.price
-    return lot.price
+        return (ZERO, -instant, -lot.row)
+    method_2_feature: Dict[str, RP2Decimal] = {
+        "fifo": ZERO,
+        "hifo": -lot.price,
+        "lofo": lot.price,
+        "hifo_basis": -lot.cost_per_coin,
+        "lofo_basis": lot.cost_per_coin,
+    }
+    return (method_2_feature[method], instant, lot.row)
 
 
 def _unique_id(row: int) -> str:
