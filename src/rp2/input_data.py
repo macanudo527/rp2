@@ -12,18 +12,39 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-from datetime import date
+from datetime import date, datetime
 from types import MappingProxyType
-from typing import Dict, Mapping, Optional, cast
+from typing import Dict, List, Mapping, NamedTuple, Optional, cast
 
 from rp2.abstract_entry import AbstractEntry
 from rp2.abstract_transaction import AbstractTransaction
 from rp2.configuration import MAX_DATE, MIN_DATE, Configuration
 from rp2.entry_types import EntrySetType
 from rp2.in_transaction import InTransaction
+from rp2.intra_transaction import IntraTransaction
+from rp2.out_transaction import OutTransaction
 from rp2.rp2_decimal import RP2Decimal
 from rp2.rp2_error import RP2TypeError
 from rp2.transaction_set import TransactionSet
+
+# Universal application processes the transactions of an instant in this order: in-transactions, then out-transactions, then
+# intra-transactions, each class in the order of its table (the input rows, then the fee-only out-transactions that the parser creates for
+# the crypto fees of in-transactions). Example: a sale and a transfer with a fee at the same instant: the sale takes its coins first, then
+# the fee. Per-wallet application processes transfers before sales instead (see _TRANSACTION_CLASS_2_RANK in transfer_analyzer.py), so
+# that coins received at an instant can be sold at that instant. The review of eprbell/rp2#155 (R13) decided to keep both orders: changing
+# the universal one would change the results of past years.
+_UNIVERSAL_CLASS_2_RANK: Dict[type, int] = {InTransaction: 0, OutTransaction: 1, IntraTransaction: 2}
+
+
+# Sort key of a transaction in universal application: its time, then its class (see _UNIVERSAL_CLASS_2_RANK). Python's sort is stable, so
+# transactions of the same class at the same instant keep the order of their table.
+class _UniversalProcessingKey(NamedTuple):
+    timestamp: datetime
+    class_rank: int
+
+
+def _universal_processing_order(transaction: AbstractTransaction) -> _UniversalProcessingKey:
+    return _UniversalProcessingKey(transaction.timestamp, _UNIVERSAL_CLASS_2_RANK[type(transaction)])
 
 
 class InputData:
@@ -102,15 +123,19 @@ class InputData:
             f"  in_transaction_2_actual_amount={self.in_transaction_2_actual_amount}\n"
         )
 
+    # All transactions, in the order in which universal application processes them (see _universal_processing_order()). Before, the order
+    # came only from adding the in-transactions first, then the out-transactions, then the intra-transactions to a set sorted by time.
     def create_all_transaction_set(self, configuration: Configuration) -> TransactionSet:
+        transactions: List[AbstractTransaction] = [
+            cast(AbstractTransaction, entry)
+            for transaction_set in (self.unfiltered_in_transaction_set, self.unfiltered_out_transaction_set, self.unfiltered_intra_transaction_set)
+            for entry in transaction_set
+        ]
+        transactions.sort(key=_universal_processing_order)
         result: TransactionSet = TransactionSet(configuration, "MIXED", self.asset, MIN_DATE, MAX_DATE)
-        for transaction_set in [
-            self.unfiltered_in_transaction_set,
-            self.unfiltered_out_transaction_set,
-            self.unfiltered_intra_transaction_set,
-        ]:
-            for entry in transaction_set:
-                result.add_entry(cast(AbstractTransaction, entry))
+        # The set sorts its entries by time, with a stable sort, so it keeps this order.
+        for transaction in transactions:
+            result.add_entry(transaction)
         return result
 
     def create_unfiltered_taxable_event_set(self, configuration: Configuration) -> TransactionSet:

@@ -126,7 +126,7 @@ class _History(NamedTuple):
     to_date: Optional[date]
 
 
-# Order of same-instant transactions: universal application (InputData.create_unfiltered_taxable_event_set(): acquisitions, then sales,
+# Order of same-instant transactions: universal application (_universal_processing_order() in input_data.py: acquisitions, then sales,
 # then transfers) and per-wallet application (TransferAnalyzer: acquisitions, then transfers, then sales).
 _UNIVERSAL_RANK = {"in": 0, "out": 1, "intra": 2}
 _PER_WALLET_RANK = {"in": 0, "intra": 1, "out": 2}
