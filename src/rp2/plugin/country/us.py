@@ -14,12 +14,18 @@
 
 
 from datetime import datetime
-from typing import Set
+from typing import List, Optional, Set
 
 from dateutil.relativedelta import relativedelta
 
+from rp2.abstract_accounting_method import AbstractAccountingMethod, AbstractFeatureBasedAccountingMethod
 from rp2.abstract_country import AbstractCountry
+from rp2.account import Account
 from rp2.application_policy import ApplicationMode, ApplicationPeriod, ApplicationPolicy
+from rp2.per_wallet_accounting_method import get_acquisition_date_accounting_method
+from rp2.per_wallet_policy import AbstractPerWalletPolicy, AllocationRule
+from rp2.plugin.accounting_method.fifo import AccountingMethod as AccountingMethodFIFO
+from rp2.rp2_error import RP2ValueError
 from rp2.rp2_main import rp2_main
 
 # Universal application until 2024, per-wallet application from 2025 (see US.get_application_policy()).
@@ -29,6 +35,40 @@ _US_APPLICATION_POLICY = ApplicationPolicy(
         ApplicationPeriod(2025, frozenset({ApplicationMode.PER_WALLET}), ApplicationMode.PER_WALLET),
     ]
 )
+
+
+# The US rules of per-wallet application (from 2025, see US.get_application_policy()):
+# - at the switch, the "global allocation" of Rev. Proc. 2024-28 (section 5.02(2)(b)): a rule that sorts the unused basis with an
+#   accounting method and assigns it to the wallets in a given order. The taxpayer must have recorded the rule before January 1, 2025
+#   (section 5.02(5)(a)), so when more than one wallet holds units RP2 needs it in the configuration (unused_basis_allocation_method and
+#   unused_basis_allocation_wallet_order). When only one wallet holds units there's nothing to choose: all the lots go to it;
+# - in a wallet, lots are ordered by the acquisition date of their original lot: Treas. Reg. §1.1012-1(j)(1) and (j)(3)(i) disregard the
+#   date units were transferred into the wallet (see get_acquisition_date_accounting_method()).
+class USPerWalletPolicy(AbstractPerWalletPolicy):
+    def get_allocation_rule(
+        self,
+        asset: str,
+        switch_timestamp: datetime,
+        funded_accounts: List[Account],
+        allocation_method: Optional[AbstractAccountingMethod],
+        wallet_order: List[Account],
+    ) -> AllocationRule:
+        if len(funded_accounts) == 1:
+            return AllocationRule(allocation_method or AccountingMethodFIFO(), funded_accounts, True)
+        if allocation_method is None or not wallet_order:
+            raise RP2ValueError(
+                f"Unused basis allocation is needed at {switch_timestamp} ({len(funded_accounts)} wallets hold {asset} funds: "
+                f"{', '.join(f'{account.exchange}/{account.holder}' for account in funded_accounts)}), but the 'unused_basis_allocation_method' "
+                "and 'unused_basis_allocation_wallet_order' fields are not defined in the country.us section of the configuration file: the "
+                "global allocation of Rev. Proc. 2024-28 needs a rule recorded before January 1, 2025"
+            )
+        return AllocationRule(allocation_method, wallet_order, False)
+
+    def get_per_wallet_accounting_method(self, accounting_method: AbstractAccountingMethod) -> AbstractFeatureBasedAccountingMethod:
+        return get_acquisition_date_accounting_method(accounting_method)
+
+
+_US_PER_WALLET_POLICY = USPerWalletPolicy()
 
 
 # US-specific class
@@ -79,6 +119,10 @@ class US(AbstractCountry):
     # period allows exactly one mode and the user doesn't need to choose.
     def get_application_policy(self) -> ApplicationPolicy:
         return _US_APPLICATION_POLICY
+
+    # The US rules of per-wallet application (see USPerWalletPolicy).
+    def get_per_wallet_policy(self) -> Optional[AbstractPerWalletPolicy]:
+        return _US_PER_WALLET_POLICY
 
 
 # US-specific entry point

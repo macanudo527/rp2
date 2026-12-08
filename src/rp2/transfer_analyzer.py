@@ -28,7 +28,7 @@ from rp2.input_data import InputData
 from rp2.intra_transaction import IntraTransaction
 from rp2.lot_consumption import LotPiece, pair_earning, pair_with_lots
 from rp2.out_transaction import OutTransaction
-from rp2.per_wallet_accounting_method import get_per_wallet_accounting_method
+from rp2.per_wallet_policy import get_per_wallet_policy
 from rp2.per_wallet_transactions import PerWalletTransactions
 from rp2.rp2_decimal import ZERO, RP2Decimal
 from rp2.rp2_error import RP2RuntimeError, RP2TypeError, RP2ValueError
@@ -87,12 +87,14 @@ class TransferAnalyzer:
         if years_2_accounting_methods is None:
             years_2_accounting_methods = AVLTree()
             years_2_accounting_methods.insert_node(MIN_DATE.year, transfer_semantics)
-        # Map each (user-facing) accounting method to its per-wallet equivalent (see get_per_wallet_accounting_method()). Methods are identified
-        # by name (e.g. "fifo"): a year that uses the same method as an earlier one gets the same per-wallet method.
+        # Map each (user-facing) accounting method to the method that orders the lots of a wallet with the rules of the country (see
+        # AbstractPerWalletPolicy.get_per_wallet_accounting_method()). Methods are identified by name (e.g. "fifo"): a year that uses the same
+        # method as an earlier one gets the same per-wallet method.
+        per_wallet_policy = get_per_wallet_policy(self.__configuration.country)
         self.__years_2_accounting_methods: AVLTree[int, AbstractFeatureBasedAccountingMethod] = AVLTree()
         self.__method_name_2_per_wallet_method: Dict[str, AbstractFeatureBasedAccountingMethod] = {}
         for year, method in get_years_and_accounting_methods(years_2_accounting_methods):
-            per_wallet_method = self.__method_name_2_per_wallet_method.setdefault(method.name, get_per_wallet_accounting_method(method))
+            per_wallet_method = self.__method_name_2_per_wallet_method.setdefault(method.name, per_wallet_policy.get_per_wallet_accounting_method(method))
             self.__years_2_accounting_methods.insert_node(year, per_wallet_method)
         self.__universal_input_data = InputData.type_check("universal_input_data", universal_input_data)
 

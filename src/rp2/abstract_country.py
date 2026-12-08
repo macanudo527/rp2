@@ -14,12 +14,16 @@
 
 
 from datetime import datetime
-from typing import List, Set
+from typing import TYPE_CHECKING, List, Optional, Set
 
 from pycountry import countries, currencies
 
 from rp2.application_policy import UNIVERSAL_APPLICATION_POLICY, ApplicationPolicy
 from rp2.rp2_error import RP2TypeError, RP2ValueError
+
+# Only for the annotation of get_per_wallet_policy(): per_wallet_policy imports modules that import this one.
+if TYPE_CHECKING:
+    from rp2.per_wallet_policy import AbstractPerWalletPolicy
 
 
 class AbstractCountry:
@@ -106,3 +110,9 @@ class AbstractCountry:
     # universal application in every year: countries that require per-wallet application override it.
     def get_application_policy(self) -> ApplicationPolicy:
         return UNIVERSAL_APPLICATION_POLICY
+
+    # The tax rules of per-wallet application in the country (see AbstractPerWalletPolicy): how the lots are assigned to the wallets at the
+    # switch, and how they are ordered in a wallet. None by default: a country whose application policy allows per-wallet application must
+    # return its own rules (see the US plugin), and RP2 stops with an error if it doesn't, instead of applying the rules of another country.
+    def get_per_wallet_policy(self) -> Optional["AbstractPerWalletPolicy"]:
+        return None

@@ -372,6 +372,15 @@ class Configuration:  # pylint: disable=too-many-public-methods
                 f"{configuration_path}: invalid field '{per_wallet_field_names[0]}' in section '{section.name}': country "
                 f"'{self.__country.country_iso_code}' always uses universal application"
             )
+        # The allocation fields configure the rule of the switch, which the country's per-wallet rules apply (see AbstractPerWalletPolicy): a
+        # country that doesn't define them can't use these fields (the time zone is still the one of its tax dates).
+        if self.__country.get_per_wallet_policy() is None:
+            allocation_field_names = [field_name for field_name in per_wallet_field_names if field_name.partition(".")[0] in _PER_WALLET_PER_ASSET_FIELDS]
+            if allocation_field_names:
+                raise RP2ValueError(
+                    f"{configuration_path}: invalid field '{allocation_field_names[0]}' in section '{section.name}': country "
+                    f"'{self.__country.country_iso_code}' doesn't define the rules of per-wallet application"
+                )
         self.__per_wallet_configuration = self._validate_per_wallet_fields(section, configuration_path)
         # The time zone of the per-wallet settings is also the one of tax dates (see tax_timezone).
         self.__tax_timezone = self.__per_wallet_configuration.timezone

@@ -33,6 +33,7 @@ from rp2.logger import LOGGER
 from rp2.lot_consumption import pair_earning, pair_with_lots
 from rp2.opening_allocation import OpeningAllocation, UnusedLot
 from rp2.out_transaction import OutTransaction
+from rp2.per_wallet_policy import get_per_wallet_policy
 from rp2.rp2_decimal import ZERO, RP2Decimal
 from rp2.rp2_error import RP2RuntimeError, RP2ValueError
 from rp2.transaction_set import TransactionSet
@@ -107,9 +108,10 @@ class _TaxResult(NamedTuple):
 # Per-wallet application (e.g. US from 2025, Treas. Reg. §1.1012-1(j)). The computation has three phases:
 # 1) before the switch (the start of January 1st of the country's per-wallet start year, in the tax time zone: see
 #    Configuration.tax_timezone): universal application, exactly as compute_tax() does;
-# 2) at the switch: the lots that are still unused under universal application are allocated to the wallets that hold funds (Rev. Proc.
-#    2024-28 global allocation, see UnusedBasisAllocator). This happens whenever there are funds at the switch, even if nothing happens
-#    after it: e.g. a coin bought in 2024 and never sold or moved is still allocated to the wallet holding it at the start of 2025;
+# 2) at the switch: the lots that are still unused under universal application are allocated to the wallets that hold funds, with the rule
+#    of the country's per-wallet policy (e.g. the US global allocation of Rev. Proc. 2024-28, see AbstractPerWalletPolicy and
+#    UnusedBasisAllocator). This happens whenever there are funds at the switch, even if nothing happens after it: e.g. a coin bought in 2024
+#    and never sold or moved is still allocated to the wallet holding it at the start of 2025;
 # 3) after the switch: TransferAnalyzer tracks lots per wallet and pairs every taxable event with lots of its own wallet.
 # Reports also get what each wallet holds at the end of the configuration's to_date (ComputedData.wallet_lots), so that they can show each
 # wallet's actual cost basis, and the record of the allocation at the switch (ComputedData.opening_allocation), for the opening allocation
@@ -139,6 +141,9 @@ def compute_tax_per_wallet(
     # to_date is a tax date (a date in the tax time zone), so it's before the switch exactly when it's before January 1st of start_year.
     if configuration.to_date < date(start_year, 1, 1):
         return compute_tax(configuration, accounting_engine, input_data)
+    # The rules of per-wallet application come from the country: it stops here, before computing anything, if the country doesn't define
+    # them (see AbstractPerWalletPolicy), instead of applying the rules of another country.
+    get_per_wallet_policy(configuration.country)
     per_wallet_configuration = configuration.per_wallet_configuration
     # The tax time zone is the time zone of the per-wallet settings: it's None exactly when they are missing.
     tax_timezone = configuration.tax_timezone

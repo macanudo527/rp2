@@ -392,11 +392,14 @@ class TestPerWalletProperties(unittest.TestCase):
         jp_configuration = Configuration(_CONFIGURATION_PATH, JP())
         input_data = _create_input_data(jp_configuration, steps)
         before = _universal_gain_losses(jp_configuration, input_data)
-        # Per-wallet code must refuse to run for JP...
+        # Per-wallet code must refuse to run for JP, which allows only universal application: the computation, and also the transfer analyzer
+        # alone, because JP defines no per-wallet rules (see AbstractPerWalletPolicy). Before the country boundary of the second review, the
+        # analyzer ran with the US rules, and this test checked that it didn't change JP's universal results (the analyzer changes to_lots of
+        # the input lots): test_single_wallet_per_wallet_equals_universal() still checks that for US data.
         with self.assertRaisesRegex(RP2ValueError, "not supported for country 'jp'"):
             compute_tax_per_wallet(jp_configuration, _accounting_engine(AccountingMethodFIFO()), input_data)
-        # ... and running it anyway on the same objects (it mutates to_lots of the input lots) must not change universal results.
-        TransferAnalyzer(jp_configuration, AccountingMethodFIFO(), input_data).analyze_and_pair()
+        with self.assertRaisesRegex(RP2ValueError, "Country 'jp' doesn't define the rules of per-wallet application"):
+            TransferAnalyzer(jp_configuration, AccountingMethodFIFO(), input_data)
         self.assertEqual(before, _universal_gain_losses(jp_configuration, input_data))
 
 

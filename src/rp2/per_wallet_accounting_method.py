@@ -23,14 +23,16 @@ from rp2.plugin.accounting_method.lifo import AccountingMethod as AccountingMeth
 from rp2.rp2_error import RP2TypeError
 
 
-# The accounting method that per-wallet application uses for a configured (user-facing) one. Both users of per-wallet lot ordering call it:
-# the transfer analyzer (transfers and disposals after the switch) and the unused basis allocator (the order of the unused lots at the switch).
-# Chronological methods select lots by their position in the lot list. In a wallet that's the order of arrival, not of acquisition: a lot
-# transferred into a wallet would count as newer than the lots already there, even if it was acquired earlier. So they are replaced by
-# feature-based equivalents that sort lots by their original acquisition date (cost_basis_timestamp). Example: FIFO in a wallet that received
-# a coin bought in 2023 after buying one in 2024 sells the 2023 coin first. Feature-based methods (e.g. HIFO, LOFO and the LIFO plugin)
-# already sort lots by a feature of the lot, so they are used as they are.
-def get_per_wallet_accounting_method(accounting_method: AbstractAccountingMethod) -> AbstractFeatureBasedAccountingMethod:
+# The accounting method that orders the lots of a wallet by acquisition date, for a configured (user-facing) one: a mechanic that a country's
+# per-wallet policy can select (see AbstractPerWalletPolicy.get_per_wallet_accounting_method()). The US policy selects it for the transfer
+# analyzer (transfers and disposals after the switch) and the unused basis allocator (the order of the unused lots at the switch), because
+# Treas. Reg. §1.1012-1(j) disregards the date units were transferred into a wallet. Chronological methods select lots by their position in
+# the lot list, which in a wallet is the order of arrival, not of acquisition: a lot transferred into a wallet would count as newer than the
+# lots already there, even if it was acquired earlier. So they are replaced by feature-based equivalents that sort lots by their original
+# acquisition date (cost_basis_timestamp). Example: FIFO in a wallet that received a coin bought in 2023 after buying one in 2024 sells the
+# 2023 coin first. Feature-based methods (e.g. HIFO, LOFO and the LIFO plugin) already sort lots by a feature of the lot, so they are used
+# as they are.
+def get_acquisition_date_accounting_method(accounting_method: AbstractAccountingMethod) -> AbstractFeatureBasedAccountingMethod:
     if isinstance(accounting_method, AbstractFeatureBasedAccountingMethod):
         return accounting_method
     if isinstance(accounting_method, AbstractChronologicalAccountingMethod):

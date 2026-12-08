@@ -34,7 +34,7 @@ from rp2.account import Account
 from rp2.accounting_method_loader import load_accounting_method
 from rp2.acquisition_date_fifo import AcquisitionDateFifo
 from rp2.in_transaction import InTransaction
-from rp2.per_wallet_accounting_method import get_per_wallet_accounting_method
+from rp2.per_wallet_accounting_method import get_acquisition_date_accounting_method
 from rp2.plugin.accounting_method.fifo import AccountingMethod as AccountingMethodFIFO
 from rp2.plugin.accounting_method.hifo import AccountingMethod as AccountingMethodHIFO
 from rp2.plugin.accounting_method.hifo_basis import AccountingMethod as AccountingMethodHIFOBasis
@@ -53,18 +53,18 @@ class _ChronologicalNewestFirst(AbstractChronologicalAccountingMethod):
 
 
 class TestPerWalletAccountingMethod(unittest.TestCase):
-    def test_get_per_wallet_accounting_method(self) -> None:
+    def test_get_acquisition_date_accounting_method(self) -> None:
         # FIFO selects lots by position, i.e. by arrival in the wallet: per-wallet application uses FIFO by acquisition date instead.
-        per_wallet_fifo = get_per_wallet_accounting_method(AccountingMethodFIFO())
+        per_wallet_fifo = get_acquisition_date_accounting_method(AccountingMethodFIFO())
         self.assertIsInstance(per_wallet_fifo, AcquisitionDateFifo)
         self.assertEqual(per_wallet_fifo.name, "fifo")
-        self.assertIsInstance(get_per_wallet_accounting_method(_ChronologicalNewestFirst()), AccountingMethodLIFO)
+        self.assertIsInstance(get_acquisition_date_accounting_method(_ChronologicalNewestFirst()), AccountingMethodLIFO)
         # Feature-based methods sort lots by a feature of the lot (price or acquisition date): they are used as they are.
         for method in (AccountingMethodHIFO(), AccountingMethodLOFO(), AccountingMethodLIFO()):
             with self.subTest(method=method.name):
-                self.assertIs(get_per_wallet_accounting_method(method), method)
+                self.assertIs(get_acquisition_date_accounting_method(method), method)
         with self.assertRaisesRegex(RP2TypeError, "Unsupported accounting method for per-wallet application"):
-            get_per_wallet_accounting_method(AbstractAccountingMethod())
+            get_acquisition_date_accounting_method(AbstractAccountingMethod())
 
     # R13 and R08 of the second review of eprbell/rp2#155: the sort key of the built-in feature-based methods (get_lot_sort_key()). Ties on
     # the feature are broken with the acquisition time and the row of the original lot (newest_first, as LIFO does, reverses them), then
