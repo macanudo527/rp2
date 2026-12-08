@@ -97,10 +97,13 @@ class AbstractODSGenerator(AbstractReportGenerator):
             raise RP2TypeError(f"Parameter 'template_sheets_to_keep' is not a Set: {template_sheets_to_keep}")
 
         output_file_path: Path = cls._get_output_file_path(years_2_accounting_method_names, output_dir_path, output_file_prefix, output_file_name)
-        if Path(output_file_path).exists():
-            output_file_path.unlink()
 
         output_file: Any = ezodf.newdoc("ods", str(output_file_path), template=template_path)
+        # A file of an earlier run with the same name isn't deleted here: save() writes the new file to a temporary file in the same
+        # directory, and replaces the earlier file only when the new one is complete, so an error before that leaves the earlier file as it
+        # was. backup=False: without a copy of the earlier file as <name>.bak. The command line also writes the reports of a run in a staging
+        # directory (see StagedOutput).
+        output_file.backup = False
         legend_sheet_name: str = f"__Legend_{cls.get_name()}"
         template_sheets_to_keep_with_legend: Set[str] = template_sheets_to_keep.copy()
         template_sheets_to_keep_with_legend.add(legend_sheet_name)

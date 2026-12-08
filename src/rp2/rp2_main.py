@@ -41,6 +41,7 @@ from rp2.logger import LOG_FILE, LOGGER
 from rp2.ods_parser import open_ods, parse_ods
 from rp2.rp2_decimal import ZERO, RP2Decimal
 from rp2.rp2_error import RP2RuntimeError, RP2TypeError, RP2ValueError
+from rp2.staged_output import StagedOutput
 from rp2.tax_engine import compute_tax, compute_tax_per_wallet
 
 _VERSION: str = "1.7.2"
@@ -62,6 +63,10 @@ def _rp2_main_internal(country: AbstractCountry) -> None:  # pylint: disable=too
 
     parser = _setup_argument_parser(country)
     args = parser.parse_args()
+    # PREFIX is prepended to the file names of the reports: it can't contain a directory (e.g. -p reports/2025_), which would put the reports
+    # outside the output directory of -o, where the reports of a run are checked and kept (see StagedOutput).
+    if "/" in args.prefix or "\\" in args.prefix:
+        parser.error(f"argument -p/--prefix: '{args.prefix}' contains / or \\: PREFIX is prepended to the file names, use -o for the output directory")
 
     set_generation_language(args.generation_language)
 
@@ -332,6 +337,48 @@ def _find_and_run_report_generators(
     to_date: date,
 ) -> None:
     generators = configuration.generators.copy()
+    # The reports are written in a staging directory, and moved into the output directory only when all of them are written (see
+    # StagedOutput).
+    staged_output: StagedOutput = StagedOutput(Path(args.output_dir))
+    LOGGER.info("Writing the reports in %s: they are moved into %s when all of them are written", staged_output.staging_dir.resolve(), args.output_dir)
+    kept_file_names: List[str] = []
+    try:
+        _run_report_generators(
+            generators=generators,
+            package_paths=package_paths,
+            args=args,
+            country=country,
+            years_2_accounting_method_names=years_2_accounting_method_names,
+            asset_to_computed_data=asset_to_computed_data,
+            staging_dir=staged_output.staging_dir,
+            kept_file_names=kept_file_names,
+            from_date=from_date,
+            to_date=to_date,
+        )
+        if generators:
+            LOGGER.error("Report generator plugins %s not found. Exiting...", ", ".join(generators))
+            sys.exit(1)
+        staged_output.publish(kept_file_names)
+    except BaseException:
+        # Including the exit above, and Ctrl-C.
+        staged_output.discard()
+        raise
+
+
+# Runs the generators of the given names that are in the given packages, removing from generators the names it finds. They write their
+# reports in staging_dir, and the names of their files that must be kept are added to kept_file_names (see StagedOutput).
+def _run_report_generators(
+    generators: Set[str],
+    package_paths: List[str],
+    args: Namespace,
+    country: AbstractCountry,
+    years_2_accounting_method_names: Dict[int, str],
+    asset_to_computed_data: Dict[str, ComputedData],
+    staging_dir: Path,
+    kept_file_names: List[str],
+    from_date: date,
+    to_date: date,
+) -> None:
     for package_path in package_paths:
         # Load report generator plugins and call their generate() method
         try:
@@ -359,16 +406,16 @@ def _find_and_run_report_generators(
                     country=country,
                     years_2_accounting_method_names=years_2_accounting_method_names,
                     asset_to_computed_data=asset_to_computed_data,
-                    output_dir_path=args.output_dir,
+                    output_dir_path=str(staging_dir),
                     output_file_prefix=args.prefix,
                     from_date=from_date,
                     to_date=to_date,
                     generation_language=args.generation_language,
                 )
-
-    if generators:
-        LOGGER.error("Report generator plugins %s not found. Exiting...", ", ".join(generators))
-        sys.exit(1)
+                # A generator that doesn't derive from AbstractReportGenerator keeps no file.
+                if hasattr(generator, "get_kept_output_file_paths"):
+                    kept_paths: List[Path] = generator.get_kept_output_file_paths(years_2_accounting_method_names, args.output_dir, args.prefix)
+                    kept_file_names.extend(path.name for path in kept_paths)
 
 
 def _validate_accounting_methods(country: AbstractCountry) -> List[str]:
@@ -485,7 +532,7 @@ def _setup_argument_parser(country: AbstractCountry) -> ArgumentParser:
         "--prefix",
         action="store",
         default="",
-        help="Prepend output file names with PREFIX",
+        help="Prepend output file names with PREFIX (it can't contain / or \\: use -o for the output directory)",
         metavar="PREFIX",
         type=str,
     )

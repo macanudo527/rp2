@@ -789,14 +789,15 @@ class TestPerWalletReports(AbstractPerWalletTest):
                         got_rows: List[List[str]] = (read_sheet_rows(report_path, sheet_name) or [])[3:]
                         self.assertEqual(got_rows, want_rows, msg=sheet_name)
 
-        # A report that ends before the switch has no opening allocation: no file, and the file of the earlier run is removed.
-        self.assertTrue(report_path.exists())
+        # A report that ends before the switch has no opening allocation: the generator writes no file, and leaves the report of the earlier
+        # run as it is (the command line keeps it with another name: see test_report_retention.py).
+        earlier_report: bytes = report_path.read_bytes()
         configuration = _create_configuration(per_wallet_configuration, to_date=date(2024, 12, 31))
         input_data = self._create_input_data(configuration, transactions["B1"] + later_transactions["B1"], "B1")
         computed_data = compute_tax_per_wallet(configuration, self._create_accounting_engine(None), input_data)
         self.assertIsNone(computed_data.opening_allocation)
         OpeningAllocationGenerator().generate(US(), {1970: "fifo"}, {"B1": computed_data}, str(output_dir), "r10_", MIN_DATE, date(2024, 12, 31), "en")
-        self.assertFalse(report_path.exists())
+        self.assertEqual(report_path.read_bytes(), earlier_report)
 
 
 if __name__ == "__main__":

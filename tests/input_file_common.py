@@ -20,7 +20,7 @@ import os
 import shutil
 from pathlib import Path
 from subprocess import CompletedProcess, run
-from typing import Dict, List, NamedTuple, Optional, Sequence, Union
+from typing import Dict, List, NamedTuple, Optional, Sequence, Tuple, Union
 
 from ods_diff import write_ods_input
 
@@ -136,21 +136,17 @@ class RP2Run(NamedTuple):
 
 
 # Empties output_dir and writes there the input (a B1 sheet with the given IN, OUT and INTRA rows, and a sheet for each asset of
-# other_asset_2_in_rows, with those IN rows) and the configuration, with
-# country_section if per_wallet is True (e.g. to add an allocation rule to US_COUNTRY_SECTION). Then runs command (e.g.
-# ["rp2_us", "-m", "fifo"]) on them, with the given environment variables added to those of the test, and returns the result. The reports
-# are in output_dir/reports, with the name of output_dir as prefix.
-def run_rp2(
+# other_asset_2_in_rows, with those IN rows) and the configuration, with country_section if per_wallet is True (e.g. to add an allocation
+# rule to US_COUNTRY_SECTION). Returns the paths of the configuration and of the input.
+def write_rp2_input(
     output_dir: Path,
     in_rows: List[InputRow],
     out_rows: List[InputRow],
     intra_rows: List[InputRow],
     per_wallet: bool = True,
-    command: Sequence[str] = ("rp2_us", "-m", "fifo"),
-    environment: Optional[Dict[str, str]] = None,
     country_section: str = US_COUNTRY_SECTION,
     other_asset_2_in_rows: Optional[Dict[str, List[InputRow]]] = None,
-) -> RP2Run:
+) -> Tuple[Path, Path]:
     shutil.rmtree(output_dir, ignore_errors=True)
     output_dir.mkdir(parents=True)
     rows: List[InputRow] = [["IN"], IN_HEADER, *in_rows, ["TABLE END"]]
@@ -166,6 +162,24 @@ def run_rp2(
     configuration_path: Path = output_dir / Path("config.ini")
     general_section: str = GENERAL_SECTION.replace("assets = B1", f"assets = {', '.join(asset_2_rows)}")
     configuration_path.write_text(general_section + HEADER_SECTIONS + (country_section if per_wallet else ""), encoding="utf-8")
+    return configuration_path, input_path
+
+
+# Writes the input and the configuration in output_dir (see write_rp2_input()), then runs command (e.g. ["rp2_us", "-m", "fifo"]) on them,
+# with the given environment variables added to those of the test, and returns the result. The reports are in output_dir/reports, with
+# the name of output_dir as prefix.
+def run_rp2(
+    output_dir: Path,
+    in_rows: List[InputRow],
+    out_rows: List[InputRow],
+    intra_rows: List[InputRow],
+    per_wallet: bool = True,
+    command: Sequence[str] = ("rp2_us", "-m", "fifo"),
+    environment: Optional[Dict[str, str]] = None,
+    country_section: str = US_COUNTRY_SECTION,
+    other_asset_2_in_rows: Optional[Dict[str, List[InputRow]]] = None,
+) -> RP2Run:
+    configuration_path, input_path = write_rp2_input(output_dir, in_rows, out_rows, intra_rows, per_wallet, country_section, other_asset_2_in_rows)
     report_dir: Path = output_dir / Path("reports")
     prefix: str = f"{output_dir.name}_"
     result: CompletedProcess[str] = run(

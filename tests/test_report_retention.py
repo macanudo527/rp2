@@ -1,0 +1,213 @@
+# Copyright 2026 eprbell
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# R10 of the second review of eprbell/rp2#155: reports are never lost. A run writes its reports in a staging directory inside the output
+# directory, and moves them into the output directory only when all of them are written (see StagedOutput): if a report can't be created,
+# saved or moved into place, the output directory stays as it was. The opening allocation report can be part of the allocation records
+# (e.g. in the US): a run never deletes or overwrites the one of an earlier run, and renames it with the time it was written. -p is a
+# prefix of the file names, not a path.
+# The example: 1 B1 bought on Coinbase on June 1st, 2024 (first input), and 2 more B1 bought there on September 1st, 2024 (second input,
+# whose reports differ from those of the first). A run with -t 2025-03-01 reaches the switch to per-wallet application and writes the
+# opening allocation report (all the B1 are allocated to Coinbase); a run with -t 2024-12-31 doesn't.
+
+import os
+import shutil
+import sys
+import unittest
+from contextlib import redirect_stderr
+from datetime import datetime
+from importlib import import_module
+from io import StringIO
+from pathlib import Path
+from typing import Any, Dict, List, Tuple
+from unittest.mock import patch
+
+from input_file_common import ROOT_PATH, InputRow, write_rp2_input
+
+from rp2.logger import LOGGER
+from rp2.plugin.country.us import rp2_entry
+from rp2.plugin.report.us.tax_report_us import Generator as TaxReportGenerator
+from rp2.rp2_error import RP2RuntimeError
+
+_B1_PURCHASE: InputRow = ["2024-06-01T15:00Z", "Coinbase", "Bob", "", "", "Buy", "B1", 1.0, 100.0, "", "", "", "b1", ""]
+_B1_SECOND_PURCHASE: InputRow = ["2024-09-01T15:00Z", "Coinbase", "Bob", "", "", "Buy", "B1", 2.0, 150.0, "", "", "", "b2", ""]
+_REACHES_THE_SWITCH: List[str] = ["-t", "2025-03-01"]
+_ENDS_BEFORE_THE_SWITCH: List[str] = ["-t", "2024-12-31"]
+_PREFIX: str = "r10_"
+_REPORTS: List[str] = [f"{_PREFIX}fifo_{report}.ods" for report in ("open_positions", "opening_allocation", "rp2_full_report", "tax_report_us")]
+_ALLOCATION_REPORT: str = f"{_PREFIX}fifo_opening_allocation.ods"
+_TAX_REPORT: str = f"{_PREFIX}fifo_tax_report_us.ods"
+# The time of the opening allocation report of an earlier run (local time): it's kept as r10_fifo_opening_allocation_2026-12-08_010203.ods.
+_EARLIER_RUN_TIME: float = datetime(2026, 12, 8, 1, 2, 3).timestamp()
+_KEPT_ALLOCATION_REPORT: str = f"{_PREFIX}fifo_opening_allocation_2026-12-08_010203.ods"
+# The document class of ezodf, whose save the tests make fail (the ezodf stub of the type checks doesn't have it), and its save.
+_PACKAGED_DOCUMENT: Any = getattr(import_module("ezodf.document"), "PackagedDocument")
+_ORIGINAL_SAVE: Any = _PACKAGED_DOCUMENT.save
+
+
+# Saves a report, except the tax report, whose save fails like on a full disk.
+def _save_all_but_the_tax_report(document: Any) -> None:
+    if str(document.docname).endswith("tax_report_us.ods"):
+        raise OSError(28, "No space left on device (synthetic save failure)")
+    _ORIGINAL_SAVE(document)
+
+
+class TestReportRetention(unittest.TestCase):
+    def setUp(self) -> None:
+        self.maxDiff = None  # pylint: disable=invalid-name
+        output_dir: Path = ROOT_PATH / Path("output") / Path(self.__module__) / Path(self._testMethodName)
+        shutil.rmtree(output_dir, ignore_errors=True)
+        self._report_dir: Path = output_dir / Path("reports")
+        # The real os.replace, for the tests that make some moves fail.
+        self._original_replace: Any = os.replace
+        self._first_input: Tuple[Path, Path] = write_rp2_input(output_dir / Path("first_input"), [_B1_PURCHASE], [], [])
+        self._second_input: Tuple[Path, Path] = write_rp2_input(output_dir / Path("second_input"), [_B1_PURCHASE, _B1_SECOND_PURCHASE], [], [])
+
+    # Runs rp2_us on the given input (configuration and input file) in this process, so that a test can make a step fail, and returns its
+    # exit code.
+    def _run(self, input_paths: Tuple[Path, Path], arguments: List[str], prefix: str = _PREFIX) -> int:
+        configuration_path, input_path = input_paths
+        argv: List[str] = ["rp2_us", "-m", "fifo", *arguments, "-o", str(self._report_dir), "-p", prefix, str(configuration_path), str(input_path)]
+        with patch.object(sys, "argv", argv):
+            try:
+                rp2_entry()
+            except SystemExit as exc:
+                return exc.code if isinstance(exc.code, int) else 1
+        return 0
+
+    # The files of the report directory and their contents (a directory, e.g. a staging directory left by a run, has no contents).
+    def _snapshot(self) -> Dict[str, bytes]:
+        return {path.name: path.read_bytes() if path.is_file() else b"" for path in sorted(self._report_dir.iterdir())}
+
+    # Moves a file, except the tax report of the earlier run, which can't be moved, like on Windows when it's open in a spreadsheet program.
+    def _replace_all_but_the_earlier_tax_report(self, source: Any, destination: Any) -> None:
+        if Path(source) == self._report_dir / Path(_TAX_REPORT):
+            raise PermissionError(13, "Permission denied (synthetic: the file is open in another program)")
+        self._original_replace(source, destination)
+
+    # Moves a file, except to the place of the tax report in the report directory: the new tax report can't be moved into place, and the
+    # earlier one can't be moved back.
+    def _replace_all_but_to_the_tax_report(self, source: Any, destination: Any) -> None:
+        if Path(destination) == self._report_dir / Path(_TAX_REPORT):
+            raise PermissionError(13, "Permission denied (synthetic)")
+        self._original_replace(source, destination)
+
+    # The run writes its reports in a staging directory, moves them into the report directory and removes the staging directory.
+    def test_reports_of_a_run(self) -> None:
+        with self.assertLogs(LOGGER, level="INFO") as logs:
+            self.assertEqual(self._run(self._first_input, _REACHES_THE_SWITCH), 0)
+        self.assertEqual(list(self._snapshot()), _REPORTS)
+        for report in _REPORTS:
+            self.assertIn(f"INFO:rp2:Output file: {(self._report_dir / Path(report)).resolve()}", logs.output)
+
+    # The tax report, the last one, can't be created: the three reports already written are discarded, and the reports of the earlier run
+    # stay as they were. Before R10 the first three reports of the earlier run were replaced, and its tax report was kept: a mix of two runs.
+    def test_creation_failure(self) -> None:
+        self.assertEqual(self._run(self._first_input, _REACHES_THE_SWITCH), 0)
+        earlier_reports: Dict[str, bytes] = self._snapshot()
+        with patch.object(TaxReportGenerator, "generate", side_effect=RP2RuntimeError("Synthetic creation failure")):
+            with self.assertLogs(LOGGER, level="INFO") as logs:
+                self.assertEqual(self._run(self._second_input, _REACHES_THE_SWITCH), 1)
+        self.assertEqual(self._snapshot(), earlier_reports)
+        self.assertIn(f"ERROR:rp2:No report was written: the output directory {self._report_dir.resolve()} is as it was before this run", logs.output)
+
+    # The tax report, the last one, can't be saved: like a creation failure. Before R10 every report of the earlier run was deleted before
+    # its replacement was created, so the tax report of the earlier run was lost too.
+    def test_save_failure(self) -> None:
+        self.assertEqual(self._run(self._first_input, _REACHES_THE_SWITCH), 0)
+        earlier_reports: Dict[str, bytes] = self._snapshot()
+        with patch.object(_PACKAGED_DOCUMENT, "save", autospec=True, side_effect=_save_all_but_the_tax_report):
+            self.assertEqual(self._run(self._second_input, _REACHES_THE_SWITCH), 1)
+        self.assertEqual(self._snapshot(), earlier_reports)
+
+    # All the reports are written, but the tax report of the earlier run can't be replaced: the moves already made (the earlier opening
+    # allocation report renamed, the new reports moved into place and the earlier ones out of it) are undone, and the reports of the
+    # earlier run stay as they were.
+    def test_move_failure(self) -> None:
+        self.assertEqual(self._run(self._first_input, _REACHES_THE_SWITCH), 0)
+        earlier_reports: Dict[str, bytes] = self._snapshot()
+        with patch.object(os, "replace", side_effect=self._replace_all_but_the_earlier_tax_report):
+            self.assertEqual(self._run(self._second_input, _REACHES_THE_SWITCH), 1)
+        self.assertEqual(self._snapshot(), earlier_reports)
+
+    # The new tax report can't be moved into place, and the earlier one can't be moved back either: no file is lost. The other moves are
+    # undone, and the earlier tax report stays in the staging directory, which isn't removed: the log says where it is.
+    def test_failed_undo(self) -> None:
+        self.assertEqual(self._run(self._first_input, _REACHES_THE_SWITCH), 0)
+        earlier_reports: Dict[str, bytes] = self._snapshot()
+        with patch.object(os, "replace", side_effect=self._replace_all_but_to_the_tax_report):
+            with self.assertLogs(LOGGER, level="INFO") as logs:
+                self.assertEqual(self._run(self._second_input, _REACHES_THE_SWITCH), 1)
+        staging_dirs: List[Path] = list(self._report_dir.glob(".rp2_new_reports_*"))
+        self.assertEqual(len(staging_dirs), 1)
+        reports: Dict[str, bytes] = self._snapshot()
+        self.assertEqual(reports, {**{name: data for name, data in earlier_reports.items() if name != _TAX_REPORT}, staging_dirs[0].name: b""})
+        unrestored_reports: List[Path] = list(staging_dirs[0].glob(f".replaced_*/{_TAX_REPORT}"))
+        self.assertEqual(len(unrestored_reports), 1)
+        self.assertEqual(unrestored_reports[0].read_bytes(), earlier_reports[_TAX_REPORT])
+        tax_report_path: Path = (self._report_dir / Path(_TAX_REPORT)).resolve()
+        want_error: str = f"ERROR:rp2:Couldn't move {unrestored_reports[0].resolve()} back to {tax_report_path}: [Errno 13] Permission denied (synthetic)"
+        self.assertIn(want_error, logs.output)
+        self.assertIn(f"ERROR:rp2:The files that couldn't be moved back are in {staging_dirs[0].resolve()}", logs.output)
+
+    # A run that doesn't reach the switch has no opening allocation: the report of the earlier run is kept, renamed with the time it was
+    # written, so that it isn't mixed with the reports of this run. Before R10 it was deleted.
+    def test_run_without_allocation(self) -> None:
+        self.assertEqual(self._run(self._first_input, _REACHES_THE_SWITCH), 0)
+        earlier_allocation: bytes = (self._report_dir / Path(_ALLOCATION_REPORT)).read_bytes()
+        os.utime(self._report_dir / Path(_ALLOCATION_REPORT), (_EARLIER_RUN_TIME, _EARLIER_RUN_TIME))
+        with self.assertLogs(LOGGER, level="INFO") as logs:
+            self.assertEqual(self._run(self._first_input, _ENDS_BEFORE_THE_SWITCH), 0)
+        reports: Dict[str, bytes] = self._snapshot()
+        want_names: List[str] = sorted([report for report in _REPORTS if report != _ALLOCATION_REPORT] + [_KEPT_ALLOCATION_REPORT])
+        self.assertEqual(list(reports), want_names)
+        self.assertEqual(reports[_KEPT_ALLOCATION_REPORT], earlier_allocation)
+        kept_path: Path = (self._report_dir / Path(_KEPT_ALLOCATION_REPORT)).resolve()
+        self.assertIn(f"INFO:rp2:Kept {_ALLOCATION_REPORT}, written by an earlier run, as {kept_path}", logs.output)
+
+    # A run with an opening allocation doesn't overwrite the report of the earlier run: it's kept, renamed with the time it was written. If a
+    # kept report with that name exists (here the third run renames a report written in the same second as the first), a counter is added.
+    # Before R10 the report of the earlier run was overwritten.
+    def test_run_with_allocation(self) -> None:
+        self.assertEqual(self._run(self._first_input, _REACHES_THE_SWITCH), 0)
+        first_allocation: bytes = (self._report_dir / Path(_ALLOCATION_REPORT)).read_bytes()
+        os.utime(self._report_dir / Path(_ALLOCATION_REPORT), (_EARLIER_RUN_TIME, _EARLIER_RUN_TIME))
+        self.assertEqual(self._run(self._second_input, _REACHES_THE_SWITCH), 0)
+        second_allocation: bytes = (self._report_dir / Path(_ALLOCATION_REPORT)).read_bytes()
+        self.assertNotEqual(second_allocation, first_allocation)
+        os.utime(self._report_dir / Path(_ALLOCATION_REPORT), (_EARLIER_RUN_TIME, _EARLIER_RUN_TIME))
+        self.assertEqual(self._run(self._second_input, _REACHES_THE_SWITCH), 0)
+        reports: Dict[str, bytes] = self._snapshot()
+        second_kept_report: str = f"{_PREFIX}fifo_opening_allocation_2026-12-08_010203_1.ods"
+        self.assertEqual(list(reports), sorted(_REPORTS + [_KEPT_ALLOCATION_REPORT, second_kept_report]))
+        self.assertEqual(reports[_KEPT_ALLOCATION_REPORT], first_allocation)
+        self.assertEqual(reports[second_kept_report], second_allocation)
+
+    # -p is a prefix of the file names: with / or \ it's rejected before anything is written (before R10 it could put the reports outside the
+    # output directory).
+    def test_prefix_with_a_path(self) -> None:
+        for prefix in ("reports_2025/r10_", "reports_2025\\r10_"):
+            with self.subTest(prefix=prefix):
+                error: StringIO = StringIO()
+                with redirect_stderr(error):
+                    self.assertEqual(self._run(self._first_input, [], prefix=prefix), 2)
+                self.assertIn(
+                    f"argument -p/--prefix: '{prefix}' contains / or \\: PREFIX is prepended to the file names, use -o for the output directory",
+                    error.getvalue(),
+                )
+                self.assertFalse(self._report_dir.exists())
+
+
+if __name__ == "__main__":
+    unittest.main()

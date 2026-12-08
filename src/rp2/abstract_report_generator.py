@@ -14,7 +14,8 @@
 
 
 from datetime import date
-from typing import Dict
+from pathlib import Path
+from typing import Dict, List
 
 from rp2.abstract_country import AbstractCountry
 from rp2.computed_data import ComputedData
@@ -33,6 +34,16 @@ class AbstractReportGenerator:
         generation_language: str,
     ) -> None:
         raise NotImplementedError("Abstract method: it must be implemented in the plugin class")
+
+    # The output files of the generator that are records the user may have to keep (e.g. the opening allocation report, which can be part
+    # of the allocation records in the US). The command line never deletes or overwrites them: if an earlier run left one in the output
+    # directory, it's renamed with the time it was written, whether this run writes that file or not (see StagedOutput). Returns their
+    # paths for the same parameters as generate(), whether this run writes the files or not. Most reports are replaced by each run: by
+    # default no file is kept.
+    def get_kept_output_file_paths(  # pylint: disable=unused-argument
+        self, years_2_accounting_method_names: Dict[int, str], output_dir_path: str, output_file_prefix: str
+    ) -> List[Path]:
+        return []
 
     @classmethod
     def get_name(cls) -> str:
