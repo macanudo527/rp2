@@ -37,6 +37,8 @@ RP2 supports the following accounting methods (although not all countries suppor
   * [HIFO](https://en.wikipedia.org/wiki/FIFO_and_LIFO_accounting): highest priced lots are disposed of first;
   * LOFO: lowest priced lots are disposed of first (opposite of HIFO).
 
+When lots tie (e.g. lots bought at the same instant with FIFO, or at the same price with HIFO), RP2 takes first the lot acquired first and, among lots acquired at the same instant, the lot in the lower row of the input (LIFO: the lot acquired last, then the higher row). With [per-wallet application](user_faq.md#how-do-i-use-per-wallet-application), the coins that a transfer or the allocation at the switch moves to a wallet keep the acquisition date and the row of the lot they come from, so ties are broken as in universal application; pieces of the same lot in a wallet are taken in the order they arrived there, with every method, which doesn't change any amount. Since the row is the last key, the order of the rows decides between lots acquired at the same instant that tie on the method's key (e.g. on price with HIFO, even if their fees differ): moving such rows in the input can change the result.
+
 ## Countries
 
 ### Generic

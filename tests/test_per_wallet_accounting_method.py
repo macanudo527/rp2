@@ -17,17 +17,20 @@
 # per-wallet tax engine).
 
 import unittest
-from typing import List, Optional, cast
+from datetime import datetime, timezone
+from typing import List, cast
 
 from per_wallet_common import _create_configuration
 
 from rp2.abstract_accounting_method import (
     AbstractAccountingMethod,
     AbstractChronologicalAccountingMethod,
+    AbstractFeatureBasedAccountingMethod,
     AcquiredLotCandidatesOrder,
-    AcquiredLotSortKey,
-    AcquisitionDateSortKey,
+    FeatureSortKey,
+    get_lot_sort_key,
 )
+from rp2.account import Account
 from rp2.accounting_method_loader import load_accounting_method
 from rp2.acquisition_date_fifo import AcquisitionDateFifo
 from rp2.in_transaction import InTransaction
@@ -36,7 +39,7 @@ from rp2.plugin.accounting_method.fifo import AccountingMethod as AccountingMeth
 from rp2.plugin.accounting_method.hifo import AccountingMethod as AccountingMethodHIFO
 from rp2.plugin.accounting_method.lifo import AccountingMethod as AccountingMethodLIFO
 from rp2.plugin.accounting_method.lofo import AccountingMethod as AccountingMethodLOFO
-from rp2.rp2_decimal import RP2Decimal
+from rp2.rp2_decimal import ZERO, RP2Decimal
 from rp2.rp2_error import RP2TypeError, RP2ValueError
 
 
@@ -61,38 +64,42 @@ class TestPerWalletAccountingMethod(unittest.TestCase):
         with self.assertRaisesRegex(RP2TypeError, "Unsupported accounting method for per-wallet application"):
             get_per_wallet_accounting_method(AbstractAccountingMethod())
 
-    # R13: the acquisition time has its own field in the key of per-wallet FIFO (it used to be stored in the spot_price field of
-    # AcquiredLotSortKey, as RP2Decimal(repr(timestamp))), and the order is the same as before: acquisition time, then arrival in the wallet,
-    # then row. Lots: a (bought 2024-03-01, arrived 2025-02-01, row 7), b (bought 2025-01-15, row 3), c and d (two pieces of the same
-    # 2024-03-01 lot that arrived together on 2025-02-01, rows -2 and -1).
-    def test_acquisition_date_sort_key(self) -> None:
+    # R13 and R08 of the second review of eprbell/rp2#155: the sort key of the built-in feature-based methods (get_lot_sort_key()). Ties on
+    # the feature are broken with the acquisition time and the row of the original lot (newest_first, as LIFO does, reverses them), then
+    # with the arrival time of the lot and the order in which RP2 created it, which only pieces of the same original lot get to (earliest
+    # first with every method). Lots, all at the same price: e (row 5) and a (row 7) bought on 2024-03-01, b (row 3) bought on 2025-01-15,
+    # and pieces that arrived on Coinbase on 2025-02-01: f of e, c and d of a (c created before d, so d has the lower row).
+    def test_feature_sort_key(self) -> None:
         configuration = _create_configuration()
+        arrival: datetime = datetime(2025, 2, 1, tzinfo=timezone.utc)
 
-        def lot(timestamp: str, row: int, acquired: Optional[str] = None) -> InTransaction:
-            return InTransaction(
-                configuration, timestamp, "B1", "Kraken", "Bob", "Buy", RP2Decimal("100"), RP2Decimal("1"), row=row, cost_basis_timestamp=acquired
-            )
+        def lot(timestamp: str, row: int) -> InTransaction:
+            return InTransaction(configuration, timestamp, "B1", "Kraken", "Bob", "Buy", RP2Decimal("100"), RP2Decimal("1"), row=row)
 
-        a = lot("2025-02-01T00:00:00+00:00", 7, "2024-03-01T00:00:00+00:00")
+        def piece(source_lot: InTransaction) -> InTransaction:
+            return InTransaction.create_derived_lot(source_lot, RP2Decimal("0.5"), arrival, Account("Coinbase", "Bob"), "t1", "")
+
+        a = lot("2024-03-01T00:00:00+00:00", 7)
         b = lot("2025-01-15T00:00:00+00:00", 3)
-        c = lot("2025-02-01T00:00:00+00:00", -2, "2024-03-01T00:00:00+00:00")
-        d = lot("2025-02-01T00:00:00+00:00", -1, "2024-03-01T00:00:00+00:00")
-        method = AcquisitionDateFifo()
-        key = method.sort_key(a)
-        self.assertIsInstance(key, AcquisitionDateSortKey)
-        self.assertEqual(key.acquisition_timestamp, a.cost_basis_timestamp.timestamp())
-        self.assertEqual(key.arrival_timestamp, a.timestamp.timestamp())
-        self.assertEqual(key.row, 7)
-
-        def old_key(lot: InTransaction) -> AcquiredLotSortKey:
-            return AcquiredLotSortKey(RP2Decimal(repr(lot.cost_basis_timestamp.timestamp())), lot.timestamp.timestamp(), lot.row)
-
-        lots: List[InTransaction] = [b, a, d, c]
-        want: List[InTransaction] = [c, d, a, b]
-        sorted_with_new_key: List[InTransaction] = sorted(lots, key=method.sort_key)
-        sorted_with_old_key: List[InTransaction] = sorted(lots, key=old_key)
-        self.assertEqual(sorted_with_new_key, want)
-        self.assertEqual(sorted_with_old_key, want)
+        e = lot("2024-03-01T00:00:00+00:00", 5)
+        c = piece(a)
+        d = piece(a)
+        f = piece(e)
+        # A piece takes the acquisition time and the row of its original lot, then its own arrival time and -row (its creation order).
+        self.assertEqual(get_lot_sort_key(RP2Decimal("-100"), c), FeatureSortKey(RP2Decimal("-100"), a.timestamp.timestamp(), 7, arrival.timestamp(), -c.row))
+        self.assertEqual(get_lot_sort_key(ZERO, c, newest_first=True), FeatureSortKey(ZERO, -a.timestamp.timestamp(), -7, arrival.timestamp(), -c.row))
+        lots: List[InTransaction] = [b, d, a, f, c, e]
+        oldest_first: List[InTransaction] = [e, f, a, c, d, b]
+        methods: List[AbstractFeatureBasedAccountingMethod] = [AcquisitionDateFifo(), AccountingMethodHIFO(), AccountingMethodLOFO()]
+        for method in methods:
+            with self.subTest(method=type(method).__module__):
+                self.assertIsInstance(method.sort_key(c), FeatureSortKey)
+                got: List[InTransaction] = sorted(lots, key=method.sort_key)
+                self.assertEqual(got, oldest_first)
+        # LIFO: the latest acquisition first, then the highest row of the original lot, then pieces in the same order as with the others.
+        got_with_lifo: List[InTransaction] = sorted(lots, key=AccountingMethodLIFO().sort_key)
+        newest_first: List[InTransaction] = [b, a, c, d, e, f]
+        self.assertEqual(got_with_lifo, newest_first)
 
     def test_load_accounting_method(self) -> None:
         for name, method_class in (

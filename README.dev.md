@@ -321,7 +321,8 @@ Accounting method plugins are discovered by RP2 at runtime and they must adhere 
     ```
     from rp2.abstract_accounting_method import (
         AbstractFeatureBasedAccountingMethod,
-        AcquiredLotSortKey,
+        FeatureSortKey,
+        get_lot_sort_key,
     )
     from rp2.in_transaction import InTransaction
     ```
@@ -331,9 +332,9 @@ Accounting method plugins are discovered by RP2 at runtime and they must adhere 
     ```
   * Add a `sort_key()` method to the class with the following signature:
     ```
-    def sort_key(self, lot: InTransaction) -> AcquiredLotSortKey:
+    def sort_key(self, lot: InTransaction) -> FeatureSortKey:
     ```
-  * write the body of the method: it should return the sort key, reflecting the desired sort criteria for acquired lots. Note that you may have to add new fields to `AcquiredLotSortKey` to reflect the feature you want to sort on: such addition should be backward compatible to ensure it doesn't break existing accounting methods.
+  * write the body of the method: it should return `get_lot_sort_key(feature, lot)`, where `feature` is the `RP2Decimal` the method sorts lots by, lowest first: e.g. HIFO returns `get_lot_sort_key(-lot.spot_price, lot)`, so the highest price comes first. Lots with the same feature follow the tie rule of `get_lot_sort_key()`: the acquisition date and the input row of their original lot (pass `newest_first=True` to reverse them, as LIFO does), then, for pieces of the same original lot, the arrival in the wallet and the order in which RP2 created them. So in per-wallet application the lots that transfers and the allocation at the switch create keep the order of the lots they come from. Plugins that return an `AcquiredLotSortKey` (the key of RP2 1.7.2) still work, but they break ties with the timestamp and row of the lot itself, which for those lots are the arrival time in the wallet and a negative number.
 
 **NOTE**: If you're interested in adding support for a new accounting method, open a [PR](CONTRIBUTING.md).
 
