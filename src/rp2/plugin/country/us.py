@@ -19,7 +19,7 @@ from typing import List, Optional, Set
 from dateutil.relativedelta import relativedelta
 
 from rp2.abstract_accounting_method import AbstractAccountingMethod, AbstractFeatureBasedAccountingMethod
-from rp2.abstract_country import AbstractCountry
+from rp2.abstract_country import AbstractCountry, TransferFeeTreatment
 from rp2.account import Account
 from rp2.application_policy import ApplicationMode, ApplicationPeriod, ApplicationPolicy
 from rp2.per_wallet_accounting_method import get_acquisition_date_accounting_method
@@ -119,6 +119,12 @@ class US(AbstractCountry):
     # period allows exactly one mode and the user doesn't need to choose.
     def get_application_policy(self) -> ApplicationPolicy:
         return _US_APPLICATION_POLICY
+
+    # The fee of a transfer between the taxpayer's own wallets is a disposal: the coins used to pay for the transfer are disposed of, with a
+    # gain or loss (IRS digital-asset FAQ A81 and A97), and they aren't a transaction cost that could be added to the basis of the coins
+    # received (A53).
+    def get_transfer_fee_treatment(self) -> TransferFeeTreatment:
+        return TransferFeeTreatment.DISPOSAL
 
     # The US rules of per-wallet application (see USPerWalletPolicy).
     def get_per_wallet_policy(self) -> Optional[AbstractPerWalletPolicy]:

@@ -14,6 +14,7 @@
 
 
 from datetime import datetime
+from enum import Enum
 from typing import TYPE_CHECKING, List, Optional, Set
 
 from pycountry import countries, currencies
@@ -24,6 +25,16 @@ from rp2.rp2_error import RP2TypeError, RP2ValueError
 # Only for the annotation of get_per_wallet_policy(): per_wallet_policy imports modules that import this one.
 if TYPE_CHECKING:
     from rp2.per_wallet_policy import AbstractPerWalletPolicy
+
+
+# How a country treats the coins paid as the fee of a transfer between the taxpayer's own wallets (crypto_sent - crypto_received). Every
+# country plugin states it (see AbstractCountry.get_transfer_fee_treatment()), so that shared code doesn't apply the rule of one country to
+# the others. RP2 supports one treatment for now:
+# - DISPOSAL: the fee coins are disposed of, with a gain or loss computed like a sale at the spot price of the transfer, also when their value
+#   rounds to zero at RP2's precision. Example: 0.004 coins that cost $400 and are worth $0.00000000000004 at the time of the transfer are
+#   a $400 loss.
+class TransferFeeTreatment(Enum):
+    DISPOSAL = "disposal"
 
 
 class AbstractCountry:
@@ -116,3 +127,8 @@ class AbstractCountry:
     # return its own rules (see the US plugin), and RP2 stops with an error if it doesn't, instead of applying the rules of another country.
     def get_per_wallet_policy(self) -> Optional["AbstractPerWalletPolicy"]:
         return None
+
+    # How the country treats the fee of a transfer between the taxpayer's own wallets (see TransferFeeTreatment). Every country plugin must
+    # state it: RP2 doesn't assume the treatment of another country.
+    def get_transfer_fee_treatment(self) -> TransferFeeTreatment:
+        raise NotImplementedError("Abstract function")

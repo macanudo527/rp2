@@ -20,23 +20,30 @@
 #   to the wallets in name order, however many wallets hold units (the US needs a configured rule when more than one does: Rev. Proc. 2024-28),
 #   and FIFO in a wallet takes the lot that arrived first (the US takes the lot acquired first: Treas. Reg. §1.1012-1(j)).
 
+import os
 import unittest
 from datetime import date, datetime
 from typing import Dict, List, Optional, Set, cast
+from unittest.mock import patch
 
 from per_wallet_common import _COINBASE, _KRAKEN, AbstractPerWalletTest, _allocation_config, _create_configuration, _In, _Intra, _Out
 
 from rp2.abstract_accounting_method import AbstractAccountingMethod, AbstractFeatureBasedAccountingMethod, AcquiredLotSortKey
-from rp2.abstract_country import AbstractCountry
+from rp2.abstract_country import AbstractCountry, TransferFeeTreatment
 from rp2.account import Account
 from rp2.application_policy import ApplicationMode, ApplicationPeriod, ApplicationPolicy
 from rp2.computed_data import ComputedData
 from rp2.gain_loss import GainLoss
 from rp2.in_transaction import InTransaction
+from rp2.intra_transaction import IntraTransaction
 from rp2.per_wallet_policy import AbstractPerWalletPolicy, AllocationRule, get_per_wallet_policy
 from rp2.plugin.accounting_method.fifo import AccountingMethod as AccountingMethodFIFO
+from rp2.plugin.country.es import ES
+from rp2.plugin.country.generic import Generic
+from rp2.plugin.country.ie import IE
+from rp2.plugin.country.jp import JP
 from rp2.plugin.country.us import US
-from rp2.rp2_decimal import ZERO
+from rp2.rp2_decimal import ZERO, RP2Decimal
 from rp2.rp2_error import RP2TypeError, RP2ValueError
 from rp2.tax_engine import compute_tax_per_wallet
 
@@ -72,8 +79,8 @@ class _TestPerWalletPolicy(AbstractPerWalletPolicy):
 
 
 # A country that allows per-wallet application from 2025, like the US, with the given per-wallet rules (None: none). Its ISO code is the one of
-# Antarctica, which has no RP2 plugin.
-class _TestCountry(AbstractCountry):
+# Antarctica, which has no RP2 plugin. It doesn't state a transfer fee treatment: see test_transfer_fee_treatment().
+class _TestCountry(AbstractCountry):  # pylint: disable=abstract-method
     def __init__(self, per_wallet_policy: Optional[object]) -> None:
         super().__init__("aq", "eur")
         self.__per_wallet_policy = per_wallet_policy
@@ -183,6 +190,38 @@ class TestCountryPolicy(AbstractPerWalletTest):
                 computed_data = compute_tax_per_wallet(configuration, self._create_accounting_engine(None), input_data)
                 want_takes: List[List[str]] = want
                 self.assertEqual(_takes(computed_data, "S"), want_takes)
+
+    # Every country plugin states how it treats the fee of a transfer between the taxpayer's own wallets, and shared code asks it. The five
+    # built-in plugins state DISPOSAL, the treatment of every country in RP2 1.7.2, each in its own class. A country that doesn't state it
+    # (like the test country) can't process a transfer with a fee: RP2 doesn't apply the treatment of another country. A transfer without a
+    # fee is never taxable, whatever the country.
+    def test_transfer_fee_treatment(self) -> None:
+        generic_environment: Dict[str, str] = {"CURRENCY_CODE": "eur", "LONG_TERM_CAPITAL_GAINS": "365"}
+        with patch.dict(os.environ, generic_environment):
+            countries: List[AbstractCountry] = [US(), ES(), IE(), JP(), Generic()]
+        for country in countries:
+            with self.subTest(country=country.country_iso_code):
+                self.assertIsNot(type(country).get_transfer_fee_treatment, AbstractCountry.get_transfer_fee_treatment)
+                self.assertIs(country.get_transfer_fee_treatment(), TransferFeeTreatment.DISPOSAL)
+        configuration = _create_configuration(country=_TestCountry(None))
+
+        def transfer(crypto_received: str) -> IntraTransaction:
+            return IntraTransaction(
+                configuration,
+                "2024-02-01T00:00:00+00:00",
+                "B1",
+                "Coinbase",
+                "Bob",
+                "Kraken",
+                "Bob",
+                RP2Decimal("100"),
+                RP2Decimal("1"),
+                RP2Decimal(crypto_received),
+            )
+
+        with self.assertRaisesRegex(NotImplementedError, "Abstract function"):
+            transfer("0.9").is_taxable()
+        self.assertFalse(transfer("1").is_taxable())
 
 
 if __name__ == "__main__":
