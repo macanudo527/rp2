@@ -89,6 +89,16 @@ def get_lot_sort_key(feature: RP2Decimal, lot: InTransaction, newest_first: bool
     )
 
 
+# The cost basis per unit of a lot, the feature of the basis methods (hifo_basis and lofo_basis): fiat_in_with_fee / crypto_in of its
+# original lot, the cost basis that gains and losses use, with purchase fees and an explicit fiat_in_with_fee of the input. A derived lot
+# has a share of the values of its original lot (see InTransaction.create_derived_lot()), so the original lot gives the same cost per unit
+# without the rounding of the share. Example: 2 coins bought at $100 each with a $100 fee cost $150 per coin, also for 0.5 coins of them
+# that a transfer moved to another wallet.
+def get_cost_basis_per_unit(lot: InTransaction) -> RP2Decimal:
+    original_lot: InTransaction = lot.original_lot
+    return original_lot.fiat_in_with_fee / original_lot.crypto_in
+
+
 class AbstractAccountingMethodIterator:
     def __next__(self) -> InTransaction:
         raise NotImplementedError("Abstract function")

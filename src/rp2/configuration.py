@@ -405,7 +405,7 @@ class Configuration:  # pylint: disable=too-many-public-methods
             )
         except RP2ValueError as exc:
             raise RP2ValueError(f"{configuration_path}: {exc}") from exc
-        # Allocation methods must be accounting methods of the country (e.g. fifo, hifo, lifo or lofo in the US): checked here, before any
+        # Allocation methods must be accounting methods of the country (e.g. fifo, hifo or hifo_basis in the US): checked here, before any
         # computation starts, so that a typo (e.g. "fifi") is reported at once, even for an asset that is processed last.
         accounting_methods = self.__country.get_accounting_methods()
         for method_name in sorted(result.unused_basis_allocation_method_names):

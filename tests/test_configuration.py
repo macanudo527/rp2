@@ -495,7 +495,8 @@ class TestConfiguration(unittest.TestCase):  # pylint: disable=too-many-public-m
         config = ConfigParser()
         config.read("./config/test_data.ini")
         for country in (ES(), IE(), JP()):
-            for method in ("hifo", "lifo", "lofo"):
+            # hifo_basis and lofo_basis (R08 of the second review): only the US plugin accepts them.
+            for method in ("hifo", "lifo", "lofo", "hifo_basis", "lofo_basis"):
                 with self.subTest(country=country.country_iso_code, method=method):
                     config[Keyword.ACCOUNTING_METHODS.value] = {"2020": "fifo", "2024": method}
                     with self.assertRaisesRegex(
@@ -511,12 +512,14 @@ class TestConfiguration(unittest.TestCase):  # pylint: disable=too-many-public-m
         # An unknown name is reported at once, with the valid values.
         config[Keyword.ACCOUNTING_METHODS.value] = {"2020": "fifi"}
         with self.assertRaisesRegex(
-            RP2ValueError, "invalid accounting method 'fifi' for 2020 in section 'accounting_methods': valid values for country 'us' are fifo, hifo, lifo, lofo"
+            RP2ValueError,
+            "invalid accounting method 'fifi' for 2020 in section 'accounting_methods': valid values for country 'us' are fifo, hifo, hifo_basis, lifo, "
+            "lofo, lofo_basis$",
         ):
             self._test_config(config)
-        # All four US methods are still accepted, in the order of the file.
-        config[Keyword.ACCOUNTING_METHODS.value] = {"2024": "lofo", "2020": "fifo", "2021": "lifo", "2022": "hifo"}
-        want_us: Dict[int, str] = {2024: "lofo", 2020: "fifo", 2021: "lifo", 2022: "hifo"}
+        # All six US methods are accepted, in the order of the file.
+        config[Keyword.ACCOUNTING_METHODS.value] = {"2024": "lofo", "2020": "fifo", "2021": "lifo", "2022": "hifo", "2025": "hifo_basis", "2026": "lofo_basis"}
+        want_us: Dict[int, str] = {2024: "lofo", 2020: "fifo", 2021: "lifo", 2022: "hifo", 2025: "hifo_basis", 2026: "lofo_basis"}
         self.assertEqual(self._test_config(config).years_2_accounting_method_names, want_us)
         # rp2_es with "2010 = hifo" stops before computing anything and writes no report (it used to write HIFO reports).
         config[Keyword.ACCOUNTING_METHODS.value] = {"2010": "hifo"}

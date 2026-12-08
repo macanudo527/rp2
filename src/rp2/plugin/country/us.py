@@ -54,9 +54,11 @@ class US(AbstractCountry):
     def get_default_accounting_method(self) -> str:
         return "fifo"
 
-    # Set of accounting methods accepted in the country
+    # Set of accounting methods accepted in the country. hifo and lofo sort lots by spot_price, hifo_basis and lofo_basis by cost basis per
+    # unit (purchase fees included): a taxpayer's recorded rule can be either (e.g. Rev. Proc. 2024-28 describes a highest-basis order), and
+    # each method keeps its meaning in every year.
     def get_accounting_methods(self) -> Set[str]:
-        return {"fifo", "hifo", "lifo", "lofo"}
+        return {"fifo", "hifo", "lifo", "lofo", "hifo_basis", "lofo_basis"}
 
     # Default set of generators to use if the user doesn't specify them on the command line
     def get_report_generators(self) -> Set[str]:

@@ -37,8 +37,10 @@ from rp2.in_transaction import InTransaction
 from rp2.per_wallet_accounting_method import get_per_wallet_accounting_method
 from rp2.plugin.accounting_method.fifo import AccountingMethod as AccountingMethodFIFO
 from rp2.plugin.accounting_method.hifo import AccountingMethod as AccountingMethodHIFO
+from rp2.plugin.accounting_method.hifo_basis import AccountingMethod as AccountingMethodHIFOBasis
 from rp2.plugin.accounting_method.lifo import AccountingMethod as AccountingMethodLIFO
 from rp2.plugin.accounting_method.lofo import AccountingMethod as AccountingMethodLOFO
+from rp2.plugin.accounting_method.lofo_basis import AccountingMethod as AccountingMethodLOFOBasis
 from rp2.rp2_decimal import ZERO, RP2Decimal
 from rp2.rp2_error import RP2TypeError, RP2ValueError
 
@@ -107,6 +109,8 @@ class TestPerWalletAccountingMethod(unittest.TestCase):
             ("hifo", AccountingMethodHIFO),
             ("lifo", AccountingMethodLIFO),
             ("lofo", AccountingMethodLOFO),
+            ("hifo_basis", AccountingMethodHIFOBasis),
+            ("lofo_basis", AccountingMethodLOFOBasis),
         ):
             with self.subTest(name=name):
                 method = load_accounting_method(name)

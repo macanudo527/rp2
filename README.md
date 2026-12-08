@@ -176,7 +176,7 @@ To generate US tax output for the example files open a terminal window (or Power
   ```
 Results are generated in the `output` directory and logs are stored in the `log` directory.
 
-The `-m` option is particularly important, because is selects the accounting method: `rp2_us` supports FIFO, LIFO, HIFO and LOFO (if `-m` is not specified it defaults to FIFO).
+The `-m` option is particularly important, because is selects the accounting method: `rp2_us` supports FIFO, LIFO, HIFO, LOFO, HIFO_BASIS and LOFO_BASIS (if `-m` is not specified it defaults to FIFO): see [Accounting Methods](https://github.com/eprbell/rp2/blob/main/docs/supported_countries.md#accounting-methods).
 
 To print full command usage information for the `rp2_us` command:
   ```
