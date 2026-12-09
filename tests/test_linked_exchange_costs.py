@@ -26,7 +26,19 @@ from pathlib import Path
 from typing import Dict, List, Optional, Sequence, Tuple
 
 from input_file_common import RP2Run
-from linked_exchange_common import US_COUNTRY_SECTION, AssetRows, InputRow, buy, fee, run_rp2_on, sell, write_input
+from linked_exchange_common import (
+    US_COUNTRY_SECTION,
+    AssetRows,
+    InputRow,
+    USWithoutExchangeCostRule,
+    buy,
+    fee,
+    get_disposals,
+    get_full_report_rows,
+    read_input_data,
+    run_rp2_on,
+    sell,
+)
 from ods_diff import read_sheet_rows
 
 from rp2.abstract_country import ExchangeCostTreatment
@@ -34,7 +46,6 @@ from rp2.configuration import Configuration
 from rp2.in_transaction import InTransaction
 from rp2.input_data import InputData
 from rp2.linked_exchange import LinkedExchange, apply_linked_exchanges, resolve_linked_exchanges
-from rp2.ods_parser import open_ods, parse_ods
 from rp2.out_transaction import OutTransaction
 from rp2.plugin.country.jp import JP
 from rp2.plugin.country.us import US
@@ -46,7 +57,6 @@ _TIME: str = "2025-03-01T10:00:00Z"
 _B1_PURCHASE: InputRow = buy("2024-06-01T10:00:00Z", "B1", 40.0, 10.0, "p1")
 _B2_PURCHASE: InputRow = buy("2024-06-01T10:00:00Z", "B2", 1.0, 200.0, "p2")
 _B3_PURCHASE: InputRow = buy("2024-06-01T10:00:00Z", "B3", 10.0, 1.0, "p3")
-_TAX_REPORT_SHEETS: List[str] = ["Capital Gains", "Investment Expenses"]
 _FULL_REPORT_SHEETS: List[str] = ["Summary", "B1 In-Out", "B1 Tax", "B2 In-Out", "B2 Tax", "B3 In-Out", "B3 Tax"]
 _GENERIC_ENVIRONMENT: Dict[str, str] = {"CURRENCY_CODE": "usd", "LONG_TERM_CAPITAL_GAINS": "365"}
 # The fee, the value and the cost basis (value with fee) of the 1 B2 received in the full report, without fees and with a fee of $5.
@@ -69,12 +79,6 @@ def _exchange(timestamp: str, linked: bool, b2_crypto_fee: float = 0.0, sale_cas
     }
 
 
-# A country like the US, but with the treatment of the costs of exchanges that RP2 has without the links: a country plugin chooses it.
-class _USWithoutExchangeCostRule(US):
-    def get_exchange_cost_treatment(self, tax_date: date) -> ExchangeCostTreatment:
-        return ExchangeCostTreatment.ACQUISITION
-
-
 class TestLinkedExchangeCosts(unittest.TestCase):
     def setUp(self) -> None:
         self.maxDiff = None  # pylint: disable=invalid-name
@@ -91,21 +95,11 @@ class TestLinkedExchangeCosts(unittest.TestCase):
         self.assertEqual(run_result.returncode, 0, msg=run_result.output)
         return run_result
 
-    # The disposals of the US tax report, by sheet: amount, asset, date acquired, date sold, proceeds, cost basis and gain or loss.
-    def _get_disposals(self, run_result: RP2Run) -> Dict[str, List[List[str]]]:
-        result: Dict[str, List[List[str]]] = {}
-        for sheet in _TAX_REPORT_SHEETS:
-            rows: List[List[str]] = read_sheet_rows(run_result.get_report_path("tax_report_us"), sheet) or []
-            result[sheet] = [row[:6] + row[8:9] for row in rows if len(row) > 1 and row[1] in ("B1", "B2", "B3")]
-        return result
-
-    # The row of a transaction (by type and unique id) in the In-Out sheet of an asset in the full report. The fee-only out-transaction that
-    # models the crypto fee of a purchase has the unique id of the purchase.
+    # The row of a transaction (by type and unique id) in the In-Out sheet of an asset in the full report.
     def _get_full_report_row(self, run_result: RP2Run, asset: str, transaction_type: str, unique_id: str) -> List[str]:
-        rows: List[List[str]] = read_sheet_rows(run_result.get_report_path("rp2_full_report"), f"{asset} In-Out") or []
-        matching_rows: List[List[str]] = [row for row in rows if len(row) > 14 and (row[5], row[14]) == (transaction_type, unique_id)]
-        self.assertEqual(len(matching_rows), 1, msg=str(rows))
-        return matching_rows[0]
+        rows: List[List[str]] = get_full_report_rows(run_result, asset, transaction_type, unique_id)
+        self.assertEqual(len(rows), 1, msg=str(rows))
+        return rows[0]
 
     # The US chooses the treatment by the tax date of the exchange: from January 1st, 2025. Other countries keep the treatment that RP2 has
     # without the links.
@@ -178,7 +172,7 @@ class TestLinkedExchangeCosts(unittest.TestCase):
             ],
             "Investment Expenses": [],
         }
-        self.assertEqual(self._get_disposals(run_result), want_disposals)
+        self.assertEqual(get_disposals(run_result), want_disposals)
         purchase_row: List[str] = self._get_full_report_row(run_result, "B2", "BUY", "b2")
         self.assertEqual(purchase_row[9:12], _B2_WITHOUT_FEES)
         self.assertIn(
@@ -196,7 +190,7 @@ class TestLinkedExchangeCosts(unittest.TestCase):
     def test_cash_fee_of_the_sale(self) -> None:
         run_result: RP2Run = self._run("cash_fee_of_the_sale", _exchange(_TIME, linked=True, sale_cash_fee=5.0))
         want_sales: List[List[str]] = [["30.0", "B1", "06/01/2024", "03/01/2025", "295.0", "300.0", "-5.0"]]
-        self.assertEqual(self._get_disposals(run_result)["Capital Gains"], want_sales)
+        self.assertEqual(get_disposals(run_result)["Capital Gains"], want_sales)
         self.assertIn("reduce its amount realized by 5 USD: 5 USD of cash fee of this sale", self._get_full_report_row(run_result, "B1", "SELL", "s1")[15])
         self.assertEqual(self._get_full_report_row(run_result, "B2", "BUY", "b2")[9:12], _B2_WITHOUT_FEES)
 
@@ -208,7 +202,7 @@ class TestLinkedExchangeCosts(unittest.TestCase):
             "Capital Gains": [["30.0", "B1", "06/01/2024", "03/01/2025", "270.0", "300.0", "-30.0"]],
             "Investment Expenses": [["0.1", "B2", "06/01/2024", "03/01/2025", "30.0", "20.0", "10.0"]],
         }
-        self.assertEqual(self._get_disposals(run_result), want_disposals)
+        self.assertEqual(get_disposals(run_result), want_disposals)
         self.assertEqual(self._get_full_report_row(run_result, "B2", "BUY", "b2")[9:12], _B2_WITHOUT_FEES)
 
     # A fee in a third asset linked to the sale: the 2 B3 are a disposal, and their value ($2) reduces the amount realized of the sale.
@@ -218,7 +212,7 @@ class TestLinkedExchangeCosts(unittest.TestCase):
             "Capital Gains": [["30.0", "B1", "06/01/2024", "03/01/2025", "298.0", "300.0", "-2.0"]],
             "Investment Expenses": [["2.0", "B3", "06/01/2024", "03/01/2025", "2.0", "2.0", "0"]],
         }
-        self.assertEqual(self._get_disposals(run_result), want_disposals)
+        self.assertEqual(get_disposals(run_result), want_disposals)
         fee_row: List[str] = self._get_full_report_row(run_result, "B3", "FEE", "f1")
         self.assertIn(
             "Its value (2 USD) is a cost of the exchange of row 7 of the B1 sheet (unique id s1) with row 4 of the B2 sheet (unique id b2)", fee_row[15]
@@ -235,7 +229,7 @@ class TestLinkedExchangeCosts(unittest.TestCase):
         ]:
             with self.subTest(name=name):
                 disposals: List[Dict[str, List[List[str]]]] = [
-                    self._get_disposals(self._run(f"{name}_{linked}", _exchange(timestamp, linked, 0.1, 5.0, True), country_section=country_section))
+                    get_disposals(self._run(f"{name}_{linked}", _exchange(timestamp, linked, 0.1, 5.0, True), country_section=country_section))
                     for linked in (True, False)
                 ]
                 self.assertEqual(disposals[0], disposals[1])
@@ -284,7 +278,7 @@ class TestLinkedExchangeCosts(unittest.TestCase):
             self.assertEqual(len(fees), 1)
             self.assertIn("is a cost of the exchange of row 7 of the B1 sheet (unique id s1)", fees[0].notes)
 
-        country: US = _USWithoutExchangeCostRule()
+        country: US = USWithoutExchangeCostRule()
         asset_2_input_data = self._parse("apply_without_rule", _exchange(_TIME, True, b2_crypto_fee=0.1, fee_in_b3=True), country)
         result = apply_linked_exchanges(country, asset_2_input_data, resolve_linked_exchanges(asset_2_input_data))
         for asset, input_data in asset_2_input_data.items():
@@ -299,10 +293,7 @@ class TestLinkedExchangeCosts(unittest.TestCase):
 
     # The input data of each asset of rows, as read with the given country.
     def _parse(self, name: str, rows: Dict[str, AssetRows], country: US) -> Dict[str, InputData]:
-        configuration_path, input_path = write_input(ROOT_PATH / Path("output") / Path(self.__module__) / Path(name), rows)
-        configuration: Configuration = Configuration(str(configuration_path), country)
-        input_file_handle: object = open_ods(configuration, str(input_path))
-        return {asset: parse_ods(configuration, asset, input_file_handle) for asset in rows}
+        return read_input_data(ROOT_PATH / Path("output") / Path(self.__module__) / Path(name), rows, country)
 
 
 if __name__ == "__main__":

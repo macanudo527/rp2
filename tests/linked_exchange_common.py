@@ -13,16 +13,24 @@
 # limitations under the License.
 
 # Shared helpers of the tests of linked exchanges (see linked_exchange.py): an input with a sheet for each asset, whose IN and OUT tables
-# have the columns of linked exchanges, and the runner of an RP2 command on it. Rows are built with buy(), sell() and fee().
+# have the columns of linked exchanges, the runner of an RP2 command on it, and the readers of its reports. Rows are built with buy(), sell()
+# and fee().
 
 import os
 import shutil
+from datetime import date
 from pathlib import Path
 from subprocess import CompletedProcess, run
 from typing import Dict, List, NamedTuple, Optional, Sequence, Union
 
 from input_file_common import RP2Run
-from ods_diff import write_ods_input
+from ods_diff import read_sheet_rows, write_ods_input
+
+from rp2.abstract_country import AbstractCountry, ExchangeCostTreatment
+from rp2.configuration import Configuration
+from rp2.input_data import InputData
+from rp2.ods_parser import open_ods, parse_ods
+from rp2.plugin.country.us import US
 
 # A row of the input: text and numbers.
 InputRow = List[Union[str, float]]
@@ -128,7 +136,7 @@ class AssetRows(NamedTuple):
 
 
 # A BUY of the given asset (crypto_in units at spot_price), with a cash fee (fiat_fee) or a crypto fee (crypto_fee), the link to the sale of
-# an exchange (out_asset and out_unique_id) and a withholding, if given.
+# an exchange (out_asset and out_unique_id), a withholding and notes, if given.
 def buy(
     timestamp: str,
     asset: str,
@@ -142,8 +150,9 @@ def buy(
     withholding: str = "",
     exchange: str = "Coinbase",
     transaction_type: str = "Buy",
+    notes: str = "",
 ) -> InputRow:
-    result: InputRow = [timestamp, exchange, "Bob", "", "", transaction_type, asset, crypto_in, spot_price, "", "", fiat_fee, unique_id, ""]
+    result: InputRow = [timestamp, exchange, "Bob", "", "", transaction_type, asset, crypto_in, spot_price, "", "", fiat_fee, unique_id, notes]
     result.extend([crypto_fee, out_asset, out_unique_id, withholding])
     return result
 
@@ -206,3 +215,38 @@ def run_rp2_on(
         env={**os.environ, **(environment or {})},
     )
     return RP2Run(result.returncode, result.stdout + result.stderr, report_dir, prefix)
+
+
+# Writes the input in output_dir (see write_input()), then reads it with the given country, as RP2 does: the input data of each asset.
+def read_input_data(output_dir: Path, asset_2_rows: Dict[str, AssetRows], country: AbstractCountry) -> Dict[str, InputData]:
+    configuration_path, input_path = write_input(output_dir, asset_2_rows)
+    configuration: Configuration = Configuration(str(configuration_path), country)
+    input_file_handle: object = open_ods(configuration, str(input_path))
+    return {asset: parse_ods(configuration, asset, input_file_handle) for asset in asset_2_rows}
+
+
+# The sheets of the US tax report with disposals: sales, and fees.
+TAX_REPORT_SHEETS: List[str] = ["Capital Gains", "Investment Expenses"]
+
+
+# The disposals of the US tax report of run_result, by sheet: amount, asset, date acquired, date sold, proceeds, cost basis and gain or loss.
+def get_disposals(run_result: RP2Run) -> Dict[str, List[List[str]]]:
+    result: Dict[str, List[List[str]]] = {}
+    for sheet in TAX_REPORT_SHEETS:
+        rows: List[List[str]] = read_sheet_rows(run_result.get_report_path("tax_report_us"), sheet) or []
+        result[sheet] = [row[:6] + row[8:9] for row in rows if len(row) > 1 and row[1] in ("B1", "B2", "B3")]
+    return result
+
+
+# The rows of the In-Out sheet of an asset in the full report of run_result with the given transaction type and unique id. Its columns include
+# 5 (type), 7 (crypto in, or crypto out), 8 (crypto in running sum), 9-11 (fiat fee, fiat in no fee and fiat in with fee of an IN row), 14
+# (unique id) and 15 (notes). The fee-only out-transaction that models the crypto fee of a purchase has the unique id of the purchase.
+def get_full_report_rows(run_result: RP2Run, asset: str, transaction_type: str, unique_id: str) -> List[List[str]]:
+    rows: List[List[str]] = read_sheet_rows(run_result.get_report_path("rp2_full_report"), f"{asset} In-Out") or []
+    return [row for row in rows if len(row) > 14 and (row[5], row[14]) == (transaction_type, unique_id)]
+
+
+# A country like the US, but with the treatment of the costs of exchanges that RP2 has without the links: a country plugin chooses it.
+class USWithoutExchangeCostRule(US):
+    def get_exchange_cost_treatment(self, tax_date: date) -> ExchangeCostTreatment:
+        return ExchangeCostTreatment.ACQUISITION

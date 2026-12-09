@@ -22,8 +22,9 @@ from pycountry import countries, currencies
 from rp2.application_policy import UNIVERSAL_APPLICATION_POLICY, ApplicationPolicy
 from rp2.rp2_error import RP2TypeError, RP2ValueError
 
-# Only for the annotation of get_per_wallet_policy(): per_wallet_policy imports modules that import this one.
+# Only for annotations: per_wallet_policy and entry_types import modules that import this one.
 if TYPE_CHECKING:
+    from rp2.entry_types import WithholdingPurpose
     from rp2.per_wallet_policy import AbstractPerWalletPolicy
 
 
@@ -47,6 +48,19 @@ class ExchangeCostTreatment(Enum):
     # the exchange. Units paid as a fee are still a disposal, with their gain or loss. Example: 30 ETH worth $300 exchanged for 1 BTC worth
     # $300 with a $5 cash fee: the sale of the ETH has an amount realized of $295, and the BTC has a cost basis of $300 instead of $305.
     DISPOSITION = "disposition"
+
+
+# How a country treats the units of an asset that a broker withheld from the units received in an exchange whose rows are linked in the
+# input, for the purpose that the input states (see WithholdingPurpose and linked_exchange.py).
+class WithholdingTreatment(Enum):
+    # As without the withholding (RP2 1.7.2): the withheld units are a crypto fee of the purchase, paid with units held before, which the
+    # accounting method picks: a disposal, with its gain or loss.
+    CRYPTO_FEE = "crypto_fee"
+    # The withheld units are units received in the exchange, which pay a fee for it: they have no gain or loss, and their value is a fee of
+    # the purchase, which goes where the country puts the costs of the exchange (see ExchangeCostTreatment). The purchase becomes a lot of the
+    # units kept. Example: 1 BTC worth $300 received, of which the broker withheld 0.1 BTC as a service fee: a lot of 0.9 BTC worth $270,
+    # with a fee of $30 (with DISPOSITION, the lot has a cost basis of $270, and the amount realized of the sale is $30 lower).
+    WITHHELD_FEE = "withheld_fee"
 
 
 class AbstractCountry:
@@ -150,6 +164,12 @@ class AbstractCountry:
     # ACQUISITION by default, as without the link: a country plugin overrides it to apply its own rules (see the US plugin).
     def get_exchange_cost_treatment(self, tax_date: date) -> ExchangeCostTreatment:  # pylint: disable=unused-argument
         return ExchangeCostTreatment.ACQUISITION
+
+    # How the country treats the units that a broker withheld from the units received in an exchange whose rows are linked in the input, on
+    # the given tax date and for the given purpose (see WithholdingTreatment). CRYPTO_FEE by default, as without the withholding: RP2 then
+    # warns that the withholding has no effect. A country plugin overrides it to apply its own rules (see the US plugin).
+    def get_withholding_treatment(self, tax_date: date, purpose: "WithholdingPurpose") -> WithholdingTreatment:  # pylint: disable=unused-argument
+        return WithholdingTreatment.CRYPTO_FEE
 
     # How the country treats the fee of a transfer between the taxpayer's own wallets (see TransferFeeTreatment). Every country plugin must
     # state it: RP2 doesn't assume the treatment of another country.

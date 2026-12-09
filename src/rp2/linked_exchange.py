@@ -13,13 +13,15 @@
 # limitations under the License.
 
 from datetime import datetime
-from typing import Dict, List, Mapping, NamedTuple, Optional, Sequence, Tuple
+from typing import Dict, List, Mapping, NamedTuple, Optional, Sequence, Tuple, cast
 
-from rp2.abstract_country import AbstractCountry, ExchangeCostTreatment
+from rp2.abstract_country import AbstractCountry, ExchangeCostTreatment, WithholdingTreatment
 from rp2.abstract_transaction import AbstractTransaction
-from rp2.entry_types import ExchangeLink, TransactionType
+from rp2.entry_types import ExchangeLink, TransactionType, WithholdingPurpose
 from rp2.in_transaction import InTransaction
 from rp2.input_data import InputData
+from rp2.logger import LOGGER
+from rp2.ods_parser import get_crypto_fee_note
 from rp2.out_transaction import OutTransaction
 from rp2.rp2_decimal import ZERO, RP2Decimal
 from rp2.rp2_error import RP2RuntimeError, RP2ValueError
@@ -81,70 +83,126 @@ def resolve_linked_exchanges(asset_2_input_data: Mapping[str, InputData]) -> Lis
     return result
 
 
-# The input data with the treatment that the country gives to the costs of the linked exchanges (see
-# AbstractCountry.get_exchange_cost_treatment()), for the assets of asset_2_input_data, which has the sheets of all the assets. With
-# ExchangeCostTreatment.DISPOSITION on the tax date of an exchange, its costs reduce the amount realized of its sale and aren't part of the
-# cost basis of its purchase. The costs are:
-# - the fees in the cost basis of the purchase: its cash fee (fiat_fee), or the value of its crypto fee;
-# - the cash fee of the sale: a fiat_fee without crypto_fee (a crypto fee of the sale is already deducted: its units are part of the
-#   disposal, whose amount realized is fiat_out_no_fee);
-# - the value of the FEE rows linked to the sale, in any asset.
-# The purchase is replaced by a copy without fees, the sale by a copy with the costs (see OutTransaction.fiat_exchange_costs), and each fee by
-# a copy, each with a note. Units paid as a fee are still a disposal, with their gain or loss. Example: 30 ETH worth $300 exchanged for 1 BTC
-# worth $300, with a crypto fee of 0.0001 BTC worth $0.03 paid with BTC held before and a FEE row of 2 USDC: the costs are $2.03, the sale of
-# the ETH has an amount realized of $297.97, the BTC received has a cost basis of $300 (instead of $300.03), and the BTC and the USDC paid as
-# fees are disposals. With ExchangeCostTreatment.ACQUISITION, an exchange keeps the treatment it has without the link: the input data doesn't
-# change.
+# The input data with the treatment that the country gives to the linked exchanges, for the assets of asset_2_input_data, which has the
+# sheets of all the assets. For each exchange, on its tax date:
+# 1. the units that the broker withheld from the units received, if any, get the treatment that the country gives them for the purpose of the
+#    withholding (see AbstractCountry.get_withholding_treatment()). With WithholdingTreatment.WITHHELD_FEE, the purchase becomes a lot of the
+#    units kept, whose fee is the value of the withheld units, and the fee-only out-transaction that modeled them is removed: they have no gain
+#    or loss. With WithholdingTreatment.CRYPTO_FEE, RP2 warns that the withholding has no effect;
+# 2. the costs of the exchange get the treatment that the country gives them (see AbstractCountry.get_exchange_cost_treatment()). With
+#    ExchangeCostTreatment.DISPOSITION, they reduce the amount realized of the sale and aren't part of the cost basis of the purchase. The
+#    costs are:
+#    - the fees in the cost basis of the purchase: its cash fee (fiat_fee), the value of its crypto fee, or the value of the withheld units;
+#    - the cash fee of the sale: a fiat_fee without crypto_fee (a crypto fee of the sale is already deducted: its units are part of the
+#      disposal, whose amount realized is fiat_out_no_fee);
+#    - the value of the FEE rows linked to the sale, in any asset.
+#    The purchase is replaced by a copy without fees, the sale by a copy with the costs (see OutTransaction.fiat_exchange_costs), and each fee
+#    by a copy, each with a note. Units paid as a fee are still a disposal, with their gain or loss. With ExchangeCostTreatment.ACQUISITION,
+#    the costs stay as they are without the link.
+# Example: 30 ETH worth $300 exchanged for 1 BTC worth $300, of which the broker withheld 0.1 BTC as a service fee, with a FEE row of 2 USDC,
+# in the US in 2025: the lot of the BTC kept has 0.9 BTC with a cost basis of $270, the costs are $32, the sale of the ETH has an amount
+# realized of $268, the USDC paid as a fee are a disposal, and the withheld BTC have no gain or loss.
 def apply_linked_exchanges(
     country: AbstractCountry, asset_2_input_data: Mapping[str, InputData], linked_exchanges: Sequence[LinkedExchange]
 ) -> Dict[str, InputData]:
     currency: str = country.currency_iso_code.upper()
-    # The transactions to replace, by id(): transactions compare equal by row, and rows of different sheets can have the same number.
-    replacements: Dict[int, AbstractTransaction] = {}
+    replacements: _Replacements = {}
     for exchange in linked_exchanges:
-        sale: OutTransaction = exchange.sale
-        purchase: InTransaction = exchange.purchase
-        if country.get_exchange_cost_treatment(sale.tax_date) != ExchangeCostTreatment.DISPOSITION:
-            continue
-        # The fee-only out-transaction that models the crypto fee of the purchase is among the fees of the exchange: its value is in the fees
-        # of the purchase, so it's left out of the linked fees, to count it once.
-        purchase_fees: RP2Decimal = max(purchase.fiat_in_with_fee - purchase.fiat_in_no_fee, ZERO)
-        sale_cash_fee: RP2Decimal = sale.fiat_fee if sale.crypto_fee == ZERO else ZERO
-        linked_fees: List[OutTransaction] = [fee for fee in exchange.fees if not _is_crypto_fee_of(fee, purchase)]
-        costs: RP2Decimal = purchase_fees + sale_cash_fee
-        parts: List[str] = []
-        if purchase_fees > ZERO:
-            parts.append(f"{_format(purchase_fees, currency)} of fees of the purchase")
-        if sale_cash_fee > ZERO:
-            parts.append(f"{_format(sale_cash_fee, currency)} of cash fee of this sale")
-        for fee in linked_fees:
-            costs += fee.fiat_fee
-            parts.append(f"{_format(fee.fiat_fee, currency)} of {fee.crypto_fee.normalize():f} {fee.asset} paid as a fee in {_describe(fee)}")
-        if costs == ZERO:
-            continue
-        if costs > sale.fiat_out_no_fee:
-            raise RP2ValueError(
-                f"The costs of the exchange of {_describe(sale)} with {_describe(purchase)} ({', '.join(parts)}) are more than the value of the "
-                f"sale ({_format(sale.fiat_out_no_fee, currency)}): RP2 doesn't support an amount realized below zero. Check the fees of the exchange"
-            )
-        replacements[id(sale)] = _copy_out_transaction(
+        current: LinkedExchange = _apply_withholding(country, exchange, currency, replacements)
+        if country.get_exchange_cost_treatment(exchange.sale.tax_date) == ExchangeCostTreatment.DISPOSITION:
+            _apply_costs(exchange, current, currency, replacements)
+    return {asset: _replace_transactions(input_data, replacements.get(asset, {})) for asset, input_data in asset_2_input_data.items()}
+
+
+# The transactions to replace, by asset, with None for those to remove. Transactions compare equal by row: rows of different sheets can have
+# the same number, but not rows of the same sheet (the parser numbers the artificial ones from -1 down).
+_Replacements = Dict[str, Dict[AbstractTransaction, Optional[AbstractTransaction]]]
+
+
+def _replace(replacements: _Replacements, transaction: AbstractTransaction, replacement: Optional[AbstractTransaction]) -> None:
+    replacements.setdefault(transaction.asset, {})[transaction] = replacement
+
+
+# The exchange after the treatment of its withheld units (step 1 of apply_linked_exchanges()), with the purchase and the fees that the costs
+# step uses, which adds the replacements of its rows.
+def _apply_withholding(country: AbstractCountry, exchange: LinkedExchange, currency: str, replacements: _Replacements) -> LinkedExchange:
+    purchase: InTransaction = exchange.purchase
+    withheld_units: Optional[OutTransaction] = next((fee for fee in exchange.fees if fee.withholding is not None and _is_crypto_fee_of(fee, purchase)), None)
+    if withheld_units is None or withheld_units.withholding is None:
+        return exchange
+    purpose: WithholdingPurpose = withheld_units.withholding
+    units: str = f"{withheld_units.crypto_fee.normalize():f} {purchase.asset}"
+    if country.get_withholding_treatment(exchange.sale.tax_date, purpose) == WithholdingTreatment.CRYPTO_FEE:
+        LOGGER.warning(
+            "%s has withholding %s, but RP2 has no treatment of withheld units for the country (%s) on %s: its crypto_fee (%s) is a fee paid with "
+            "units held before, with its gain or loss, as without the withholding",
+            _describe(purchase),
+            purpose.name.lower(),
+            country.country_iso_code.upper(),
+            exchange.sale.tax_date,
+            units,
+        )
+        return exchange
+    withheld_value: RP2Decimal = purchase.fiat_in_no_fee * withheld_units.crypto_fee / purchase.crypto_in
+    lot: InTransaction = _get_lot_of_units_kept(
+        purchase,
+        withheld_units.crypto_fee,
+        withheld_value,
+        f"The broker withheld {units} ({_format(withheld_value, currency)}) of the {purchase.crypto_in.normalize():f} {purchase.asset} received "
+        f"({purpose.name.lower()}): they're units received, which pay a fee of the exchange with {_describe(exchange.sale)}, with no gain or loss. "
+        "This lot has the units kept, and its fee is the value of the withheld units",
+    )
+    _replace(replacements, purchase, lot)
+    _replace(replacements, withheld_units, None)
+    return exchange._replace(purchase=lot, fees=tuple(fee for fee in exchange.fees if fee is not withheld_units))
+
+
+# The costs of exchange moved to its sale (step 2 of apply_linked_exchanges()), with its purchase and fees after step 1 (current).
+def _apply_costs(exchange: LinkedExchange, current: LinkedExchange, currency: str, replacements: _Replacements) -> None:
+    sale: OutTransaction = exchange.sale
+    purchase: InTransaction = current.purchase
+    # The fee-only out-transaction that models the crypto fee of the purchase is among the fees of the exchange: its value is in the fees of
+    # the purchase, so it's left out of the linked fees, to count it once.
+    purchase_fees: RP2Decimal = max(purchase.fiat_in_with_fee - purchase.fiat_in_no_fee, ZERO)
+    sale_cash_fee: RP2Decimal = sale.fiat_fee if sale.crypto_fee == ZERO else ZERO
+    linked_fees: List[OutTransaction] = [fee for fee in current.fees if not _is_crypto_fee_of(fee, purchase)]
+    costs: RP2Decimal = purchase_fees + sale_cash_fee
+    parts: List[str] = []
+    if purchase_fees > ZERO:
+        parts.append(f"{_format(purchase_fees, currency)} of fees of the purchase")
+    if sale_cash_fee > ZERO:
+        parts.append(f"{_format(sale_cash_fee, currency)} of cash fee of this sale")
+    for fee in linked_fees:
+        costs += fee.fiat_fee
+        parts.append(f"{_format(fee.fiat_fee, currency)} of {fee.crypto_fee.normalize():f} {fee.asset} paid as a fee in {_describe(fee)}")
+    if costs == ZERO:
+        return
+    if costs > sale.fiat_out_no_fee:
+        raise RP2ValueError(
+            f"The costs of the exchange of {_describe(sale)} with {_describe(purchase)} ({', '.join(parts)}) are more than the value of the sale "
+            f"({_format(sale.fiat_out_no_fee, currency)}): RP2 doesn't support an amount realized below zero. Check the fees of the exchange"
+        )
+    _replace(
+        replacements,
+        sale,
+        _copy_out_transaction(
             sale,
             f"The costs of its exchange with {_describe(purchase)} reduce its amount realized by {_format(costs, currency)}: {', '.join(parts)}",
             costs,
+        ),
+    )
+    if purchase_fees > ZERO:
+        note: str = (
+            f"Its fees ({_format(purchase_fees, currency)}) are costs of its exchange with {_describe(sale)}: they reduce the amount realized of "
+            "that sale and aren't part of the cost basis of this purchase"
         )
-        if purchase_fees > ZERO:
-            replacements[id(purchase)] = _get_purchase_without_fees(
-                purchase,
-                f"Its fees ({_format(purchase_fees, currency)}) are costs of its exchange with {_describe(sale)}: they reduce the amount realized "
-                "of that sale and aren't part of the cost basis of this purchase",
-            )
-        for fee in exchange.fees:
-            replacements[id(fee)] = _copy_out_transaction(
-                fee,
-                f"Its value ({_format(fee.fiat_fee, currency)}) is a cost of the exchange of {_describe(sale)} with {_describe(purchase)}: it reduces "
-                "the amount realized of that sale. Its units are a disposal, with their gain or loss",
-            )
-    return {asset: _replace_transactions(input_data, replacements) for asset, input_data in asset_2_input_data.items()}
+        _replace(replacements, exchange.purchase, _get_purchase_without_fees(purchase, note))
+    for fee in current.fees:
+        note = (
+            f"Its value ({_format(fee.fiat_fee, currency)}) is a cost of the exchange of {_describe(sale)} with {_describe(purchase)}: it reduces "
+            "the amount realized of that sale. Its units are a disposal, with their gain or loss"
+        )
+        _replace(replacements, fee, _copy_out_transaction(fee, note))
 
 
 # True if fee is the fee-only out-transaction that models the crypto fee of purchase (see ods_parser.py): an artificial row (negative), in
@@ -156,6 +214,30 @@ def _is_crypto_fee_of(fee: OutTransaction, purchase: InTransaction) -> bool:
 # An amount of fiat in the notes, e.g. "2.03 USD".
 def _format(amount: RP2Decimal, currency: str) -> str:
     return f"{amount.normalize():f} {currency}"
+
+
+# The lot of the units kept of purchase, whose broker withheld withheld_units of the units received, worth withheld_value, with the given
+# note: the units kept have the rest of the value of the units received (fiat_in_no_fee), and the value of the withheld units is the fee of the
+# lot. The note of the parser about the fee-only out-transaction is removed, with it. Example: 1 B2 received worth $300, of which 0.1 B2
+# withheld, worth $30: a lot of 0.9 B2 worth $270, with a fee of $30.
+def _get_lot_of_units_kept(purchase: InTransaction, withheld_units: RP2Decimal, withheld_value: RP2Decimal, note: str) -> InTransaction:
+    return InTransaction(
+        configuration=purchase.configuration,
+        timestamp=f"{purchase.timestamp}",
+        asset=purchase.asset,
+        exchange=purchase.exchange,
+        holder=purchase.holder,
+        transaction_type=purchase.transaction_type.name,
+        spot_price=purchase.spot_price,
+        crypto_in=purchase.crypto_in - withheld_units,
+        fiat_in_no_fee=purchase.fiat_in_no_fee - withheld_value,
+        fiat_fee=withheld_value,
+        row=purchase.row,
+        unique_id=purchase.unique_id,
+        notes=_add_note(_remove_note(purchase.notes, get_crypto_fee_note(withheld_units, purchase.asset)), note),
+        exchange_out_asset=purchase.exchange_link.asset if purchase.exchange_link else None,
+        exchange_out_unique_id=purchase.exchange_link.unique_id if purchase.exchange_link else None,
+    )
 
 
 # A copy of purchase whose cost basis is the value of the units received, without fees, with the given note.
@@ -210,15 +292,22 @@ def _add_note(notes: str, note: str) -> str:
     return f"{notes}; {note}" if notes else note
 
 
-# The input data with the given transactions replaced (by id()), or the same input data if it has none of them. The input data is as read:
-# the actual amounts of in-transactions are computed later.
-def _replace_transactions(input_data: InputData, replacements: Mapping[int, AbstractTransaction]) -> InputData:
+# notes without note, which is either all of notes or their last part (see _add_note()).
+def _remove_note(notes: str, note: str) -> str:
+    if notes == note:
+        return ""
+    return notes[: -len(f"; {note}")] if notes.endswith(f"; {note}") else notes
+
+
+# The input data with the given transactions of its asset replaced, or removed (replaced by None), or the same input data if there are none.
+# The input data is as read: the actual amounts of in-transactions are computed later.
+def _replace_transactions(input_data: InputData, replacements: Mapping[AbstractTransaction, Optional[AbstractTransaction]]) -> InputData:
     transaction_sets: Tuple[TransactionSet, TransactionSet, TransactionSet] = (
         input_data.unfiltered_in_transaction_set,
         input_data.unfiltered_out_transaction_set,
         input_data.unfiltered_intra_transaction_set,
     )
-    if not any(id(transaction) in replacements for transaction_set in transaction_sets for transaction in transaction_set):
+    if not replacements:
         return input_data
     if input_data.in_transaction_2_actual_amount:
         raise RP2RuntimeError(f"Internal error: the {input_data.asset} input data already has actual amounts")
@@ -227,8 +316,11 @@ def _replace_transactions(input_data: InputData, replacements: Mapping[int, Abst
         new_transaction_set: TransactionSet = TransactionSet(
             transaction_set.configuration, transaction_set.entry_set_type.name, input_data.asset, transaction_set.from_date, transaction_set.to_date
         )
-        for transaction in transaction_set:
-            new_transaction_set.add_entry(replacements.get(id(transaction), transaction))
+        for entry in transaction_set:
+            transaction: AbstractTransaction = cast(AbstractTransaction, entry)
+            replacement: Optional[AbstractTransaction] = replacements.get(transaction, transaction)
+            if replacement is not None:
+                new_transaction_set.add_entry(replacement)
         new_transaction_sets.append(new_transaction_set)
     return InputData(
         input_data.asset,

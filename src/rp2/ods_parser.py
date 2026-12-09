@@ -150,6 +150,16 @@ def parse_ods(configuration: Configuration, asset: str, input_file_handle: Any) 
     )
 
 
+# The note that the parser adds to an in-transaction with a crypto fee, which it splits into an in-transaction without crypto fee and a
+# fee-only out-transaction (see _create_and_process_transaction()). The treatment of withheld units removes both the note and the fee-only
+# out-transaction (see linked_exchange.py).
+def get_crypto_fee_note(crypto_fee: RP2Decimal, asset: str) -> str:
+    return (
+        f"This transaction has a crypto fee of {crypto_fee} {asset}, which is modeled with an artificial, fee-only out-transaction (look for it "
+        "among out-transactions)"
+    )
+
+
 def _create_and_process_transaction(
     configuration: Configuration,
     row_values: List[Any],
@@ -167,10 +177,7 @@ def _create_and_process_transaction(
         # These two transactions correctly model the coin flow of a InTransaction with crypto fee > 0: their notes
         # fields are updated with a description of the above.
         notes: str = f"{transaction.notes}; " if transaction.notes else ""
-        notes = (
-            f"{notes}This transaction has a crypto fee of {transaction.crypto_fee} {transaction.asset}, "
-            "which is modeled with an artificial, fee-only out-transaction (look for it among out-transactions)"
-        )
+        notes = f"{notes}{get_crypto_fee_note(transaction.crypto_fee, transaction.asset)}"
 
         unfiltered_transaction_sets[EntrySetType.IN].add_entry(
             InTransaction(
