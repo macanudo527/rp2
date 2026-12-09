@@ -16,8 +16,14 @@
 # with an independent model of the rules.
 #
 # The histories start in late 2024 (universal application), cross the switch (January 1st, 2025, in the tax time zone) and the start of
-# 2026, and use a different accounting method in each year. They include transactions at the same instant, purchase fees, income, sales of
-# part or all of a wallet, transfers with fees (also of everything sent) and transfers back to where the coins came from.
+# 2026, and use a different accounting method in each year. They include transactions at the same instant, purchase fees, purchases with a
+# stated total (fiat_in_with_fee, different from their value plus fee), income, sales of part or all of a wallet, transfers with fees (also
+# of everything sent, and fees worth less than RP2's precision whose coins cost more) and transfers back to where the coins came from. R11 of
+# the second review of eprbell/rp2#155 added the stated totals (R19 of that review) and the worthless fees (R20).
+#
+# What the histories don't cover: they run from November 2024 to February 2026, so they have no purchase on February 29th and not the case
+# of a purchase on February 28th sold on February 29th of the next year (R15 of the second review, still open): passing these tests doesn't
+# settle it.
 #
 # The model below is a direct, simple simulation of the documented rules (docs/user_faq.md, "How Do I Use Per-Wallet Application?"):
 # - before the switch, one pool of lots: every disposal (a sale with its fee, the fee of a transfer) takes coins from the lots acquired up to
@@ -103,6 +109,10 @@ _METHODS: Dict[str, AbstractAccountingMethod] = {
 _EARN_TYPES = {"Income", "Staking"}
 # Amounts are multiples of 0.001, to exercise lot splitting with non-integer amounts.
 _QUANTUM = RP2Decimal("0.001")
+# The price of a transfer whose fee is worth less than RP2's precision (13 decimals): at most 0.049 coins at this price are worth at most
+# $0.000000000000049, which is zero for RP2Decimal, while the price itself isn't.
+_CRASHED_PRICE = RP2Decimal("0.000000000001")
+_WORTHLESS_FEE = RP2Decimal("0.049")
 # Cost basis is computed in a different order by the model (coins times cost per coin) and RP2 (cost times coins divided by lot coins).
 _TOLERANCE = RP2Decimal("1e-9")
 # Histories run between these two instants (UTC), across the start of 2025 and of 2026.
@@ -121,6 +131,8 @@ class _Step(NamedTuple):
     price: RP2Decimal
     fiat_fee: RP2Decimal  # in: purchase fee in fiat (part of the cost basis)
     transaction_type: str
+    # in: the stated total (fiat_in_with_fee, the cost basis of the lot), or None for its value plus fee.
+    stated_total: Optional[RP2Decimal] = None
 
 
 class _History(NamedTuple):
@@ -144,10 +156,19 @@ def _amount(draw: st.DrawFn, maximum: RP2Decimal) -> RP2Decimal:
     return RP2Decimal(draw(st.integers(min_value=1, max_value=int(maximum / _QUANTUM)))) * _QUANTUM
 
 
+# The stated total of a purchase worth value with its fee (its fiat_in_with_fee), sometimes: 1% to 5% above or below value, or None.
+def _draw_stated_total(draw: st.DrawFn, value: RP2Decimal) -> Optional[RP2Decimal]:
+    if draw(st.integers(0, 3)) != 0:
+        return None
+    return value * RP2Decimal(100 + draw(st.sampled_from([-5, -3, -1, 1, 3, 5]))) / RP2Decimal("100")
+
+
 # Random valid histories: no wallet ever goes negative, in the order in which transactions are processed after the switch. Instants are
 # distinct and increasing, except that a transaction can happen at the same instant as the previous one, if it comes after it in the
 # per-wallet order (e.g. two purchases, a purchase and a sale, a transfer and a sale): so generation order and processing order are the
-# same. A purchase sometimes has the price of an earlier one: with purchases at the same instant, lots tie in the order of the methods.
+# same. A purchase sometimes has the price of an earlier one: with purchases at the same instant, lots tie in the order of the methods. A
+# purchase sometimes states a total 1% to 5% above or below its value plus fee (e.g. 2 coins at $100 with a $1 fee, stated as $195), and a
+# transfer sometimes happens at _CRASHED_PRICE with a fee of at most _WORTHLESS_FEE coins.
 @st.composite
 def _histories(draw: st.DrawFn, report_after_switch: bool = False) -> _History:
     step_count = draw(st.integers(min_value=3, max_value=20))
@@ -174,7 +195,8 @@ def _histories(draw: st.DrawFn, report_after_switch: bool = False) -> _History:
             fiat_fee = (
                 RP2Decimal(draw(st.integers(min_value=1, max_value=50))) / RP2Decimal("10") if transaction_type == "Buy" and draw(st.booleans()) else ZERO
             )
-            steps.append(_Step("in", timestamp, account, account, amount, ZERO, price, fiat_fee, transaction_type))
+            stated_total: Optional[RP2Decimal] = _draw_stated_total(draw, price * amount + fiat_fee) if transaction_type == "Buy" else None
+            steps.append(_Step("in", timestamp, account, account, amount, ZERO, price, fiat_fee, transaction_type, stated_total))
             balances[account] += amount
         elif kind == "out":
             account = draw(st.sampled_from(funded))
@@ -190,12 +212,15 @@ def _histories(draw: st.DrawFn, report_after_switch: bool = False) -> _History:
                 to_account = last_sender[account]
             last_sender[to_account] = account
             sent = balances[account] if draw(st.integers(0, 3)) == 0 else _amount(draw, balances[account])
-            fee_kind = draw(st.sampled_from(["none", "part", "part", "all"]))
+            fee_kind = draw(st.sampled_from(["none", "part", "part", "all", "worthless"]))
             fee = ZERO
             if fee_kind == "part" and sent > _QUANTUM:
                 fee = _amount(draw, sent - _QUANTUM)
             elif fee_kind == "all":
                 fee = sent
+            elif fee_kind == "worthless" and sent > _QUANTUM:
+                fee = _amount(draw, min(_WORTHLESS_FEE, sent - _QUANTUM))
+                price = _CRASHED_PRICE
             steps.append(_Step("intra", timestamp, account, to_account, sent, fee, price, ZERO, "Move"))
             balances[account] -= sent
             balances[to_account] += sent - fee
@@ -216,7 +241,8 @@ def _histories(draw: st.DrawFn, report_after_switch: bool = False) -> _History:
 # The model.
 
 
-# A lot of the model: its coins, cost per coin (purchase fee included) and attributes used to order lots.
+# A lot of the model: its coins, cost per coin (its stated total, or its value plus its purchase fee, divided by its coins) and attributes
+# used to order lots.
 class _Lot(NamedTuple):
     unique_id: str
     row: int
@@ -322,9 +348,8 @@ def _run_model(history: _History) -> _ModelResult:  # pylint: disable=too-many-b
     lots: Dict[str, _Lot] = {}
     for row, step in rows:
         if step.kind == "in":
-            lots[_unique_id(row)] = _Lot(
-                _unique_id(row), row, step.timestamp, step.price, step.amount, (step.price * step.amount + step.fiat_fee) / step.amount
-            )
+            total = step.stated_total if step.stated_total is not None else step.price * step.amount + step.fiat_fee
+            lots[_unique_id(row)] = _Lot(_unique_id(row), row, step.timestamp, step.price, step.amount, total / step.amount)
     pairings: _Pairings = {}
 
     # Before the switch: one pool of lots.
@@ -419,6 +444,7 @@ def _create_input_data(configuration: Configuration, steps: List[_Step]) -> Inpu
                     step.price,
                     step.amount,
                     fiat_fee=step.fiat_fee if step.fiat_fee > ZERO else None,
+                    fiat_in_with_fee=step.stated_total,
                     row=row,
                     unique_id=unique_id,
                 )
