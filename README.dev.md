@@ -197,6 +197,18 @@ LOG_LEVEL=DEBUG rp2_us -o output -p crypto_example_ config/crypto_example.ini in
 ### Unit Tests
 RP2 has considerable unit test coverage to reduce the risk of regression. Unit tests are in the [tests](tests) directory. Please add unit tests for any new code.
 
+Many tests compare the reports with the golden files of `input/golden/` (the `test_ods_output_diff*.py` tests, with [ods_diff.py](tests/ods_diff.py)). The comparison has limits:
+* numbers are converted to floating point and rounded to 13 decimals (RP2's precision): differences beyond that, or beyond about 15 significant digits, aren't seen;
+* a hyperlink is compared by the text it shows, not by its target (the sheet and row it points to);
+* a formula is compared as text: matching a golden file doesn't show that the formula is valid, or what it computes.
+
+So a golden file records what RP2 produced when it was made, not that it's right: a repair that changes a report also needs a test that checks the right result independently of the golden files. These tests cover what the comparison doesn't:
+* formulas: every formula of every golden report is well formed ([test_report_formulas.py](tests/test_report_formulas.py)), and so are the formulas built with text from the input ([test_report_input_text.py](tests/test_report_input_text.py));
+* hyperlink targets: [test_full_report_links.py](tests/test_full_report_links.py) and [test_report_input_text.py](tests/test_report_input_text.py);
+* results, computed independently of RP2's engine: an independent model of per-wallet application on generated histories, which also checks the cells of the reports ([test_per_wallet_model.py](tests/test_per_wallet_model.py)), invariants on generated histories ([test_per_wallet_properties.py](tests/test_per_wallet_properties.py)), and opening allocation scenarios computed by hand, with sales after the switch ([test_opening_allocation_matrix.py](tests/test_opening_allocation_matrix.py)).
+
+The comment at the top of the model, property and allocation tests says what their inputs cover (e.g. the generated histories have no purchase on February 29th). When a repair concerns a kind of input that they don't cover, add it to them, as well as a test of the repair.
+
 ## Creating a Release
 This section is for project maintainers.
 
