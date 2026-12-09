@@ -16,7 +16,7 @@ from typing import Callable, List, Optional
 
 from rp2.abstract_transaction import AbstractTransaction
 from rp2.configuration import Configuration
-from rp2.entry_types import TransactionType
+from rp2.entry_types import ExchangeLink, TransactionType, WithholdingPurpose
 from rp2.logger import LOGGER
 from rp2.rp2_decimal import FIAT_DECIMAL_MASK, ZERO, RP2Decimal
 from rp2.rp2_error import RP2TypeError, RP2ValueError
@@ -41,6 +41,9 @@ class OutTransaction(AbstractTransaction):
         row: Optional[int] = None,
         unique_id: Optional[str] = None,
         notes: Optional[str] = None,
+        exchange_out_asset: Optional[str] = None,
+        exchange_out_unique_id: Optional[str] = None,
+        withholding: Optional[str] = None,
     ) -> None:
         super().__init__(configuration, timestamp, asset, transaction_type, spot_price, row, unique_id, notes)
 
@@ -94,6 +97,21 @@ class OutTransaction(AbstractTransaction):
             raise RP2ValueError(
                 f"{self.asset} {type(self).__name__} ({self.timestamp}, id {self.internal_id}): invalid transaction type {self.transaction_type}"
             )
+
+        # The sale of the exchange that this fee was paid to effect, if it's linked to it, and why the broker withheld its units from the units
+        # received in the exchange, if it did (see linked_exchange.py). Only a FEE out-transaction can be linked to an exchange: e.g. a fee of 2
+        # USDC paid for the exchange of 30 ETH for 1 BTC. The withholding is set only on the fee-only out-transactions that model the withheld
+        # units of a purchase (see ods_parser.py): in the input, it's a field of the IN row.
+        description: str = f"{self.asset} {type(self).__name__} ({self.timestamp}, id {self.internal_id})"
+        self.__exchange_link: Optional[ExchangeLink] = ExchangeLink.from_fields(configuration, description, exchange_out_asset, exchange_out_unique_id)
+        self.__withholding: Optional[WithholdingPurpose] = WithholdingPurpose.from_field(description, withholding)
+        if self.__exchange_link is not None and self.transaction_type != TransactionType.FEE:
+            raise RP2ValueError(
+                f"{description}: only a FEE out-transaction can be linked to the sale of an exchange (exchange_out_asset and "
+                f"exchange_out_unique_id), as a fee paid to effect it, not a {self.transaction_type.name}"
+            )
+        if self.__withholding is not None and self.__exchange_link is None:
+            raise RP2ValueError(f"{description}: 'withholding' needs the link to the sale of the exchange ('exchange_out_asset' and 'exchange_out_unique_id')")
 
         # If the values provided by the exchange doesn't match the computed one, log a warning. Units are compared with RP2Decimal's precision
         # (13 decimals) and shown as they are: RP2 uses crypto_out_with_fee for the units that leave the wallet (in the balances too). Example:
@@ -152,6 +170,10 @@ class OutTransaction(AbstractTransaction):
             f"is_taxable={stringify(self.is_taxable())}",
             f"fiat_taxable_amount={self.fiat_taxable_amount:.4f}",
         ]
+        if self.exchange_link is not None:
+            class_specific_data.append(f"exchange_link={self.exchange_link}")
+        if self.withholding is not None:
+            class_specific_data.append(f"withholding={self.withholding.value}")
         if extra_data:
             class_specific_data.extend(extra_data)
 
@@ -164,6 +186,16 @@ class OutTransaction(AbstractTransaction):
     @property
     def holder(self) -> str:
         return self.__holder
+
+    # The sale of the exchange that this fee was paid to effect, if it's linked to it (see linked_exchange.py).
+    @property
+    def exchange_link(self) -> Optional[ExchangeLink]:
+        return self.__exchange_link
+
+    # Why the broker withheld the units of this fee from the units received in the exchange, if it did (see linked_exchange.py).
+    @property
+    def withholding(self) -> Optional[WithholdingPurpose]:
+        return self.__withholding
 
     @property
     def crypto_out_no_fee(self) -> RP2Decimal:

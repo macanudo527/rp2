@@ -54,6 +54,8 @@ class Keyword(Enum):
     CRYPTO_SENT = "crypto_sent"
     EXCHANGE = "exchange"
     EXCHANGES = "exchanges"
+    EXCHANGE_OUT_ASSET = "exchange_out_asset"
+    EXCHANGE_OUT_UNIQUE_ID = "exchange_out_unique_id"
     FIAT_FEE = "fiat_fee"
     FIAT_IN_NO_FEE = "fiat_in_no_fee"
     FIAT_IN_WITH_FEE = "fiat_in_with_fee"
@@ -78,6 +80,7 @@ class Keyword(Enum):
     UNIQUE_ID = "unique_id"
     UNUSED_BASIS_ALLOCATION_METHOD = "unused_basis_allocation_method"
     UNUSED_BASIS_ALLOCATION_WALLET_ORDER = "unused_basis_allocation_wallet_order"
+    WITHHOLDING = "withholding"
 
 
 # Fields of the general section (generators is optional): another field is an error, so that a misspelled one (e.g. generatorz) isn't
@@ -118,6 +121,9 @@ _HEADER_COLUMNS: Dict[str, Set[str]] = {
         Keyword.FIAT_FEE.value,
         Keyword.UNIQUE_ID.value,
         Keyword.NOTES.value,
+        Keyword.EXCHANGE_OUT_ASSET.value,
+        Keyword.EXCHANGE_OUT_UNIQUE_ID.value,
+        Keyword.WITHHOLDING.value,
     },
     Keyword.OUT_HEADER.value: {
         Keyword.TIMESTAMP.value,
@@ -133,6 +139,8 @@ _HEADER_COLUMNS: Dict[str, Set[str]] = {
         Keyword.FIAT_FEE.value,
         Keyword.UNIQUE_ID.value,
         Keyword.NOTES.value,
+        Keyword.EXCHANGE_OUT_ASSET.value,
+        Keyword.EXCHANGE_OUT_UNIQUE_ID.value,
     },
     Keyword.INTRA_HEADER.value: {
         Keyword.TIMESTAMP.value,
@@ -275,6 +283,21 @@ class Configuration:  # pylint: disable=too-many-public-methods
             raise RP2ValueError(f"{configuration_path}: empty '{Keyword.OUT_HEADER.value}' section")
         if not self.__intra_header:
             raise RP2ValueError(f"{configuration_path}: empty '{Keyword.INTRA_HEADER.value}' section")
+
+        # The columns of linked exchanges (see linked_exchange.py) go together: the asset and the unique id of the sale, and the withholding
+        # of an IN row, which needs them.
+        for header_name, header in ((Keyword.IN_HEADER.value, self.__in_header), (Keyword.OUT_HEADER.value, self.__out_header)):
+            if (Keyword.EXCHANGE_OUT_ASSET.value in header) != (Keyword.EXCHANGE_OUT_UNIQUE_ID.value in header):
+                raise RP2ValueError(
+                    f"{configuration_path}: section '{header_name}' must have both '{Keyword.EXCHANGE_OUT_ASSET.value}' and "
+                    f"'{Keyword.EXCHANGE_OUT_UNIQUE_ID.value}' (the asset and the unique id of the sale of an exchange), or neither"
+                )
+        if Keyword.WITHHOLDING.value in self.__in_header and Keyword.EXCHANGE_OUT_ASSET.value not in self.__in_header:
+            raise RP2ValueError(
+                f"{configuration_path}: section '{Keyword.IN_HEADER.value}' has '{Keyword.WITHHOLDING.value}' without "
+                f"'{Keyword.EXCHANGE_OUT_ASSET.value}' and '{Keyword.EXCHANGE_OUT_UNIQUE_ID.value}': a withholding needs the link to the sale of "
+                "the exchange"
+            )
 
         # The country section refers to assets, exchanges and holders, so it's validated after the general section.
         if self.__country_section is not None:
@@ -538,6 +561,12 @@ class Configuration:  # pylint: disable=too-many-public-methods
     @property
     def assets(self) -> Set[str]:
         return self.__assets
+
+    # True if the input can link the two sides of an exchange (the exchange_out_asset and exchange_out_unique_id columns, see
+    # linked_exchange.py): then the command line reads the sheets of all the assets, also with -a, to find the other side of each link.
+    @property
+    def has_exchange_links(self) -> bool:
+        return Keyword.EXCHANGE_OUT_ASSET.value in self.__in_header or Keyword.EXCHANGE_OUT_ASSET.value in self.__out_header
 
     # The module names of the report generators to run: the default ones of the country, or those of the generators field of the general
     # section (e.g. rp2.plugin.report.open_positions).

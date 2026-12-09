@@ -36,6 +36,7 @@ from rp2.balance import CRYPTO_BALANCE_DECIMAL_MASK, BalanceSet
 from rp2.computed_data import ComputedData
 from rp2.configuration import MAX_DATE, MIN_DATE, REPORT_GENERATOR_PACKAGE, Configuration
 from rp2.input_data import InputData
+from rp2.linked_exchange import LinkedExchange, resolve_linked_exchanges
 from rp2.localization import set_generation_language
 from rp2.logger import LOG_FILE, LOGGER
 from rp2.ods_parser import open_ods, parse_ods
@@ -140,12 +141,21 @@ def _rp2_main_internal(country: AbstractCountry) -> None:  # pylint: disable=too
 
         LOGGER.info("Input file: %s", args.input_file)
         input_file_handle: object = open_ods(configuration=configuration, input_file_path=args.input_file)
-        # The application mode of every asset is resolved (and the configuration checked against it) before any computation starts.
-        asset_2_input_data: Dict[str, InputData] = {}
-        for asset in assets:
+        # With the columns of linked exchanges, the sheets of all the assets are read, also with -a: the two sides of an exchange are in the
+        # sheets of different assets (see linked_exchange.py). Only the assets of the report are computed.
+        read_assets: List[str] = sorted(set(assets) | configuration.assets) if configuration.has_exchange_links else assets
+        if args.asset and configuration.has_exchange_links:
+            LOGGER.info("Reading the sheets of all the assets to find the linked exchanges of %s", args.asset)
+        read_asset_2_input_data: Dict[str, InputData] = {}
+        for asset in read_assets:
             input_data: InputData = parse_ods(configuration=configuration, asset=asset, input_file_handle=input_file_handle)
             LOGGER.debug("InputData object: %s", input_data)
-            asset_2_input_data[asset] = input_data
+            read_asset_2_input_data[asset] = input_data
+        if configuration.has_exchange_links:
+            linked_exchanges: List[LinkedExchange] = resolve_linked_exchanges(read_asset_2_input_data)
+            LOGGER.info("Linked exchanges: %d", len(linked_exchanges))
+        # The application mode of every asset is resolved (and the configuration checked against it) before any computation starts.
+        asset_2_input_data: Dict[str, InputData] = {asset: read_asset_2_input_data[asset] for asset in assets}
         _check_accounting_method_years(years_2_accounting_method_names, asset_2_input_data)
         report_end_date = _get_report_end_date(configuration, asset_2_input_data)
         LOGGER.info("Report end: %s (%s)", report_end_date, _describe_report_end(configuration, args.asset))

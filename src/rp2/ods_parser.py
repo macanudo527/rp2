@@ -189,6 +189,8 @@ def _create_and_process_transaction(
                 row=internal_id,
                 unique_id=transaction.unique_id,
                 notes=notes,
+                exchange_out_asset=transaction.exchange_link.asset if transaction.exchange_link else None,
+                exchange_out_unique_id=transaction.exchange_link.unique_id if transaction.exchange_link else None,
             )
         )
         artificial_transaction_list.append(
@@ -208,6 +210,11 @@ def _create_and_process_transaction(
                     f"Artificial transaction modeling the crypto fee of {transaction.crypto_fee} {transaction.asset} "
                     f"of the in-transaction that occurred on {transaction.timestamp} (look for it among in-transactions)"
                 ),
+                # The crypto fee of a purchase linked to an exchange is a fee paid to effect the exchange, and it carries the withholding of the
+                # purchase, if any: the broker withheld these units (see linked_exchange.py).
+                exchange_out_asset=transaction.exchange_link.asset if transaction.exchange_link else None,
+                exchange_out_unique_id=transaction.exchange_link.unique_id if transaction.exchange_link else None,
+                withholding=transaction.withholding.value if transaction.withholding else None,
             )
         )
     else:

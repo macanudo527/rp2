@@ -13,13 +13,13 @@
 # limitations under the License.
 
 from datetime import datetime
-from typing import Callable, Dict, List, Optional
+from typing import Callable, Dict, List, Optional, Tuple
 
 from rp2.abstract_entry import AbstractEntry
 from rp2.abstract_transaction import AbstractTransaction
 from rp2.account import Account
 from rp2.configuration import Configuration
-from rp2.entry_types import TransactionType
+from rp2.entry_types import ExchangeLink, TransactionType, WithholdingPurpose
 from rp2.logger import LOGGER
 from rp2.rp2_decimal import FIAT_DECIMAL_MASK, ZERO, RP2Decimal
 from rp2.rp2_error import RP2Error, RP2TypeError, RP2ValueError
@@ -107,6 +107,9 @@ class InTransaction(AbstractTransaction):  # pylint: disable=too-many-public-met
         notes: Optional[str] = None,
         from_lot: Optional["InTransaction"] = None,
         cost_basis_timestamp: Optional[str] = None,
+        exchange_out_asset: Optional[str] = None,
+        exchange_out_unique_id: Optional[str] = None,
+        withholding: Optional[str] = None,
     ) -> None:
         super().__init__(configuration, timestamp, asset, transaction_type, spot_price, row, unique_id, notes)
 
@@ -187,6 +190,16 @@ class InTransaction(AbstractTransaction):  # pylint: disable=too-many-public-met
                 f"{self.asset} {type(self).__name__} ({self.timestamp}, id {self.internal_id}): invalid transaction type {self.transaction_type}"
             )
 
+        # The sale of the exchange whose purchase side this row is, if it's linked to it, and why the broker withheld the crypto_fee units of
+        # this row from the units received, if it did (see linked_exchange.py). Only a BUY can be the purchase side of an exchange, of another
+        # asset. A withholding needs the link, and withheld units (crypto_fee) fewer than the units received. Example: 1 BTC received for 30 ETH,
+        # of which the broker withheld 0.001 BTC as a service fee: crypto_in 1, crypto_fee 0.001, exchange_out_asset ETH, the unique id of the
+        # ETH sale as exchange_out_unique_id, and withholding service_fee. The input parser moves the withholding to the fee-only
+        # out-transaction that models crypto_fee (see ods_parser.py).
+        self.__exchange_link: Optional[ExchangeLink]
+        self.__withholding: Optional[WithholdingPurpose]
+        self.__exchange_link, self.__withholding = self.__get_exchange_fields(configuration, exchange_out_asset, exchange_out_unique_id, withholding)
+
         # If the values provided by the exchange doesn't match the computed one, log a warning. A derived lot doesn't: the lot it comes from
         # has the same mismatch, for all its units, and the warning was logged when that lot was created.
         if not is_derived_lot and not RP2Decimal.is_equal_within_precision(self.__crypto_in * self.spot_price, self.__fiat_in_no_fee, FIAT_DECIMAL_MASK):
@@ -209,6 +222,37 @@ class InTransaction(AbstractTransaction):  # pylint: disable=too-many-public-met
                 self.__fiat_in_with_fee,
                 self.__fiat_in_no_fee + self.__fiat_fee,
             )
+
+    # The link to the sale of an exchange and the withholding of this row, from its fields, with their checks (see __init__()).
+    def __get_exchange_fields(
+        self, configuration: Configuration, exchange_out_asset: Optional[str], exchange_out_unique_id: Optional[str], withholding: Optional[str]
+    ) -> Tuple[Optional[ExchangeLink], Optional[WithholdingPurpose]]:
+        description: str = f"{self.asset} {type(self).__name__} ({self.timestamp}, id {self.internal_id})"
+        exchange_link: Optional[ExchangeLink] = ExchangeLink.from_fields(configuration, description, exchange_out_asset, exchange_out_unique_id)
+        withholding_purpose: Optional[WithholdingPurpose] = WithholdingPurpose.from_field(description, withholding)
+        if exchange_link is not None:
+            if self.transaction_type != TransactionType.BUY:
+                raise RP2ValueError(
+                    f"{description}: only a BUY in-transaction can be the purchase side of an exchange (exchange_out_asset and "
+                    f"exchange_out_unique_id), not a {self.transaction_type.name}"
+                )
+            if exchange_link.asset == self.asset:
+                raise RP2ValueError(f"{description}: an exchange gives one asset for another, so 'exchange_out_asset' can't be {self.asset}")
+        if withholding_purpose is not None:
+            if exchange_link is None:
+                raise RP2ValueError(
+                    f"{description}: 'withholding' needs the link to the sale of the exchange ('exchange_out_asset' and 'exchange_out_unique_id')"
+                )
+            if self.__crypto_fee <= ZERO:
+                raise RP2ValueError(
+                    f"{description}: 'withholding' says that the broker withheld the crypto_fee units from the units received, but crypto_fee is 0"
+                )
+            if self.__crypto_fee >= self.__crypto_in:
+                raise RP2ValueError(
+                    f"{description}: the units withheld by the broker (crypto_fee {self.__crypto_fee.normalize():f}) must be fewer than the units "
+                    f"received (crypto_in {self.__crypto_in.normalize():f})"
+                )
+        return (exchange_link, withholding_purpose)
 
     def to_string(self, indent: int = 0, repr_format: bool = True, extra_data: Optional[List[str]] = None) -> str:
         self.configuration.type_check_positive_int("indent", indent)
@@ -237,6 +281,10 @@ class InTransaction(AbstractTransaction):  # pylint: disable=too-many-public-met
             f"to_lots={', '.join(to_lots_string_parts)}",
             f"cost_basis_timestamp={stringify(self.cost_basis_timestamp.strftime('%Y-%m-%d %H:%M:%S.%f %z'))}",
         ]
+        if self.exchange_link is not None:
+            class_specific_data.append(f"exchange_link={self.exchange_link}")
+        if self.withholding is not None:
+            class_specific_data.append(f"withholding={self.withholding.value}")
         if extra_data:
             class_specific_data.extend(extra_data)
 
@@ -257,6 +305,17 @@ class InTransaction(AbstractTransaction):  # pylint: disable=too-many-public-met
     @property
     def crypto_fee(self) -> RP2Decimal:
         return self.__crypto_fee
+
+    # The sale of the exchange that this purchase is linked to, if any (see linked_exchange.py).
+    @property
+    def exchange_link(self) -> Optional[ExchangeLink]:
+        return self.__exchange_link
+
+    # Why the broker withheld the crypto_fee units from the units received, if it did (see linked_exchange.py). The input parser moves it to
+    # the fee-only out-transaction that models crypto_fee.
+    @property
+    def withholding(self) -> Optional[WithholdingPurpose]:
+        return self.__withholding
 
     @property
     def fiat_in_no_fee(self) -> RP2Decimal:
