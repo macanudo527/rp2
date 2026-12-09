@@ -22,6 +22,11 @@
 #   allocation at the switch, then transfers that often go back and forth between wallets);
 # - with a single wallet, per-wallet and universal application produce the same gain/losses;
 # - universal (e.g. JP) results are not affected by running the per-wallet code on the same input.
+# R11 of the second review of eprbell/rp2#155 made the histories include what can make results differ: purchases with fees and stated totals
+# (fiat_in_with_fee different from their value plus fee, R19 of that review), purchases at the same instant or price as an earlier one (ties
+# in the order of the methods, R13), and transfers whose fee is worth less than RP2's precision while its units cost more (R20). Only
+# purchases share an instant: universal and per-wallet application take a sale and a transfer at the same instant in different orders, by
+# design (see AccountingEngine and TransferAnalyzer), so the single-wallet results could differ for them.
 
 import unittest
 from datetime import datetime, timedelta, timezone
@@ -66,6 +71,10 @@ _METHODS: Dict[str, AbstractAccountingMethod] = {
 }
 # Amounts are multiples of 0.001, to exercise lot splitting with non-integer amounts.
 _QUANTUM = RP2Decimal("0.001")
+# The price of a transfer whose fee is worth less than RP2's precision (13 decimals): at most 0.049 units at this price are worth at most
+# $0.000000000000049, which is zero for RP2Decimal, while the price itself isn't.
+_CRASHED_PRICE = RP2Decimal("0.000000000001")
+_WORTHLESS_FEE = RP2Decimal("0.049")
 _TOLERANCE = RP2Decimal("1e-12")
 
 
@@ -77,30 +86,53 @@ class _Step(NamedTuple):
     fee: RP2Decimal
     price: RP2Decimal
     transaction_type: str
+    # in: the purchase fee in fiat, and the stated total (fiat_in_with_fee) or None for the value plus fee.
+    fiat_fee: RP2Decimal = ZERO
+    stated_total: Optional[RP2Decimal] = None
+    # True if the step happens at the same instant as the previous one: only a purchase after a purchase (see _get_timestamps()).
+    same_instant: bool = False
 
 
 def _amount(draw: st.DrawFn, maximum: RP2Decimal) -> RP2Decimal:
     return RP2Decimal(draw(st.integers(min_value=1, max_value=int(maximum / _QUANTUM)))) * _QUANTUM
 
 
-# Random valid histories (no wallet ever goes negative). A transfer can have no fee, a fee paid with part of the units sent, or receive
-# nothing (the whole amount sent is the fee). With round_trips, a transfer often sends funds back to the wallet they last came from (e.g.
-# A -> B, then B -> A), to exercise the code that returns them to the lot they left from.
+# A purchase or an income in one of accounts: sometimes at the price of an earlier purchase (purchase_prices) and at the same instant as the
+# previous step, if it's a purchase too (ties in the order of the methods), and for a BUY sometimes with a fee and a stated total 1% to 5%
+# above or below its value plus fee. Example: 2 units at $100 with a $1 fee, stated as $195.
+def _draw_in_step(draw: st.DrawFn, accounts: List[Account], steps: List[_Step], purchase_prices: List[RP2Decimal]) -> _Step:
+    price = draw(st.sampled_from(purchase_prices)) if purchase_prices and draw(st.integers(0, 3)) == 0 else RP2Decimal(draw(st.integers(1, 500)))
+    purchase_prices.append(price)
+    account = draw(st.sampled_from(accounts))
+    amount = _amount(draw, RP2Decimal("10"))
+    transaction_type = draw(st.sampled_from(["Buy", "Buy", "Income", "Staking"]))
+    fiat_fee = RP2Decimal(draw(st.integers(min_value=1, max_value=50))) / RP2Decimal("10") if transaction_type == "Buy" and draw(st.booleans()) else ZERO
+    stated_total: Optional[RP2Decimal] = None
+    if transaction_type == "Buy" and draw(st.integers(0, 3)) == 0:
+        stated_total = (price * amount + fiat_fee) * RP2Decimal(100 + draw(st.sampled_from([-5, -3, -1, 1, 3, 5]))) / RP2Decimal("100")
+    same_instant = bool(steps) and steps[-1].kind == "in" and draw(st.integers(0, 3)) == 0
+    return _Step("in", account, account, amount, ZERO, price, transaction_type, fiat_fee, stated_total, same_instant)
+
+
+# Random valid histories (no wallet ever goes negative). A transfer can have no fee, a fee paid with part of the units sent, a fee worth less
+# than RP2's precision (at most _WORTHLESS_FEE units at _CRASHED_PRICE), or receive nothing (the whole amount sent is the fee). With
+# round_trips, a transfer often sends funds back to the wallet they last came from (e.g. A -> B, then B -> A), to exercise the code that
+# returns them to the lot they left from. For purchases see _draw_in_step().
 @st.composite
 def _histories(draw: st.DrawFn, accounts: List[Account], round_trips: bool = False, min_steps: int = 1) -> List[_Step]:
     balances: Dict[Account, RP2Decimal] = {account: ZERO for account in accounts}
     # The wallet that last sent funds to each wallet.
     last_sender: Dict[Account, Account] = {}
+    purchase_prices: List[RP2Decimal] = []
     steps: List[_Step] = []
     for _ in range(draw(st.integers(min_value=min_steps, max_value=18))):
         funded = [account for account in accounts if balances[account] >= _QUANTUM * RP2Decimal("2")]
         kind = draw(st.sampled_from(["in", "out", "intra"])) if funded else "in"
         price = RP2Decimal(draw(st.integers(min_value=1, max_value=500)))
         if kind == "in":
-            account = draw(st.sampled_from(accounts))
-            amount = _amount(draw, RP2Decimal("10"))
-            steps.append(_Step("in", account, account, amount, ZERO, price, draw(st.sampled_from(["Buy", "Buy", "Income", "Staking"]))))
-            balances[account] += amount
+            in_step: _Step = _draw_in_step(draw, accounts, steps, purchase_prices)
+            steps.append(in_step)
+            balances[in_step.account] += in_step.amount
         elif kind == "out":
             account = draw(st.sampled_from(funded))
             total = _amount(draw, balances[account])
@@ -117,12 +149,15 @@ def _histories(draw: st.DrawFn, accounts: List[Account], round_trips: bool = Fal
             last_sender[to_account] = account
             sent = _amount(draw, balances[account])
             fee = ZERO
-            fee_kind = draw(st.sampled_from(["none", "part", "part", "all"]))
+            fee_kind = draw(st.sampled_from(["none", "part", "part", "all", "worthless"]))
             if fee_kind == "part" and sent > _QUANTUM:
                 fee = _amount(draw, sent - _QUANTUM)
             elif fee_kind == "all":
                 # Nothing is received: the whole amount sent is the fee (R09).
                 fee = sent
+            elif fee_kind == "worthless" and sent > _QUANTUM:
+                fee = _amount(draw, min(_WORTHLESS_FEE, sent - _QUANTUM))
+                price = _CRASHED_PRICE
             steps.append(_Step("intra", account, to_account, sent, fee, price, "Move"))
             balances[account] -= sent
             balances[to_account] += sent - fee
@@ -154,14 +189,35 @@ def _get_step_timestamp(index: int, steps_before_switch: int) -> datetime:
     return _START + timedelta(days=days, hours=12)
 
 
+# The instant of each step (see _get_step_timestamp()): a step at the same instant as the previous one gets its instant, unless it's the
+# first step after the switch (the switch is between the two).
+def _get_timestamps(steps: List[_Step], steps_before_switch: int = 0) -> List[datetime]:
+    result: List[datetime] = []
+    for index, step in enumerate(steps):
+        same_instant: bool = step.same_instant and index > 0 and index != steps_before_switch
+        result.append(result[-1] if same_instant else _get_step_timestamp(index, steps_before_switch))
+    return result
+
+
 def _create_input_data(configuration: Configuration, steps: List[_Step], steps_before_switch: int = 0) -> InputData:
     sets = {name: TransactionSet(configuration, name, _ASSET) for name in ("IN", "OUT", "INTRA")}
+    timestamps: List[datetime] = _get_timestamps(steps, steps_before_switch)
     for row, step in enumerate(steps, start=1):
-        timestamp = _get_step_timestamp(row - 1, steps_before_switch).isoformat()
+        timestamp = timestamps[row - 1].isoformat()
         if step.kind == "in":
             sets["IN"].add_entry(
                 InTransaction(
-                    configuration, timestamp, _ASSET, step.account.exchange, step.account.holder, step.transaction_type, step.price, step.amount, row=row
+                    configuration,
+                    timestamp,
+                    _ASSET,
+                    step.account.exchange,
+                    step.account.holder,
+                    step.transaction_type,
+                    step.price,
+                    step.amount,
+                    fiat_fee=step.fiat_fee if step.fiat_fee > ZERO else None,
+                    fiat_in_with_fee=step.stated_total,
+                    row=row,
                 )
             )
         elif step.kind == "out":
@@ -323,7 +379,8 @@ class TestPerWalletProperties(unittest.TestCase):
     @given(history=_histories_crossing_the_switch(), method_name=st.sampled_from(sorted(_METHODS)))
     def test_invariants_hold_across_the_switch(self, history: _HistoryCrossingTheSwitch, method_name: str) -> None:
         steps, steps_before_switch, report_step = history
-        to_date = MAX_DATE if report_step is None else _get_step_timestamp(report_step, steps_before_switch).date()
+        timestamps: List[datetime] = _get_timestamps(steps, steps_before_switch)
+        to_date = MAX_DATE if report_step is None else timestamps[report_step].date()
         per_wallet_configuration = PerWalletConfiguration(
             timezone_name="UTC", unused_basis_allocation_method="fifo", unused_basis_allocation_wallet_order=tuple(_ACCOUNTS)
         )
@@ -336,7 +393,8 @@ class TestPerWalletProperties(unittest.TestCase):
             self.assertIsNone(wallet_lots)
             return
         assert wallet_lots is not None
-        reported_steps = steps if report_step is None else steps[: report_step + 1]
+        # The steps up to the date of the report: the ones at the same instant as the report step are included.
+        reported_steps = [step for step, timestamp in zip(steps, timestamps) if timestamp.date() <= to_date]
 
         # Each wallet holds exactly its balance at the report date, and remember what is held per input lot. Held units keep the acquisition
         # date of their input lot.
