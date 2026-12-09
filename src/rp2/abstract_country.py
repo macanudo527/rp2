@@ -128,6 +128,12 @@ class AbstractCountry:
     def get_per_wallet_policy(self) -> Optional["AbstractPerWalletPolicy"]:
         return None
 
+    # The warning that RP2 logs when no tax time zone is configured (see Configuration.tax_timezone), or None. Without a tax time zone, the
+    # date of each transaction is the date of its timestamp, in the time zone of the timestamp: a country whose tax dates are in the
+    # taxpayer's time zone can warn that they may differ (see the US plugin). None by default: e.g. countries without a tax time zone setting.
+    def get_missing_tax_timezone_warning(self) -> Optional[str]:
+        return None
+
     # How the country treats the fee of a transfer between the taxpayer's own wallets (see TransferFeeTreatment). Every country plugin must
     # state it: RP2 doesn't assume the treatment of another country.
     def get_transfer_fee_treatment(self) -> TransferFeeTreatment:

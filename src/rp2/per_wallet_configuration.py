@@ -12,7 +12,12 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import re
+import zoneinfo
 from dataclasses import dataclass, field
+from importlib import import_module
+from importlib.metadata import PackageNotFoundError, version
+from pathlib import Path
 from types import MappingProxyType
 from typing import Mapping, Optional, Sequence, Set, Tuple
 from zoneinfo import ZoneInfo, available_timezones
@@ -56,6 +61,40 @@ def _get_iana_timezone(name: str) -> ZoneInfo:
             "https://en.wikipedia.org/wiki/List_of_tz_database_time_zones"
         )
     return ZoneInfo(name)
+
+
+# Where Python reads the data of the time zone with the given IANA identifier, with its version if known (R06 of the second review of
+# eprbell/rp2#155): the first directory of zoneinfo.TZPATH that has a file for it, which is the system time zone database (e.g.
+# /usr/share/zoneinfo on Linux), or else the tzdata package, like zoneinfo itself (see https://docs.python.org/3/library/zoneinfo.html).
+# The version of the system database comes from its own files (the first line of tzdata.zi, e.g. "# version 2025b", or +VERSION on
+# macOS), never from the tzdata package, which isn't used then. Examples: "system time zone database in /usr/share/zoneinfo, version
+# 2025b" and "tzdata package 2025.2 (IANA 2025b)".
+def get_timezone_data_source(name: str) -> str:
+    for directory in zoneinfo.TZPATH:
+        if (Path(directory) / name).is_file():
+            system_version: Optional[str] = _get_system_timezone_data_version(Path(directory))
+            return f"system time zone database in {directory}, version {system_version or 'unknown'}"
+    try:
+        package_version: str = version("tzdata")
+        iana_version: object = getattr(import_module("tzdata"), "IANA_VERSION", None)
+    except (ImportError, PackageNotFoundError):
+        return "unknown (no time zone database file found, and no tzdata package)"
+    return f"tzdata package {package_version}" + (f" (IANA {iana_version})" if isinstance(iana_version, str) else "")
+
+
+def _get_system_timezone_data_version(directory: Path) -> Optional[str]:
+    try:
+        if (directory / "tzdata.zi").is_file():
+            with open(directory / "tzdata.zi", encoding="utf-8") as tzdata_file:
+                match = re.match(r"#\s*version\s+(\S+)", tzdata_file.readline())
+            if match is not None:
+                result: str = match.group(1)
+                return result
+        if (directory / "+VERSION").is_file():
+            return (directory / "+VERSION").read_text(encoding="utf-8").strip() or None
+    except (OSError, UnicodeDecodeError):
+        return None
+    return None
 
 
 # User choices for per-wallet application: the per-wallet fields of the country section of the configuration file (e.g. [country.us]).

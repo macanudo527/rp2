@@ -39,6 +39,7 @@ from rp2.input_data import InputData
 from rp2.localization import set_generation_language
 from rp2.logger import LOG_FILE, LOGGER
 from rp2.ods_parser import open_ods, parse_ods
+from rp2.per_wallet_configuration import get_timezone_data_source
 from rp2.rp2_decimal import ZERO, RP2Decimal
 from rp2.rp2_error import RP2RuntimeError, RP2TypeError, RP2ValueError
 from rp2.staged_output import StagedOutput
@@ -91,6 +92,7 @@ def _rp2_main_internal(country: AbstractCountry) -> None:  # pylint: disable=too
             allow_negative_balances=args.allow_negative_balances,
         )
         LOGGER.debug("Configuration object: %s", configuration)
+        _log_tax_timezone(configuration, country)
 
         years_2_accounting_method_names: Dict[int, str] = configuration.years_2_accounting_method_names
         if args.method and configuration.years_2_accounting_method_names:
@@ -193,6 +195,20 @@ def _rp2_main_internal(country: AbstractCountry) -> None:  # pylint: disable=too
     LOGGER.info("Log file: %s", LOG_FILE)
     LOGGER.info("Generated output directory: %s", args.output_dir)
     LOGGER.info("Done")
+
+
+# Logs the tax time zone (see Configuration.tax_timezone) and where its data comes from or, if there is none, that the date of each
+# transaction is the date of its timestamp, with the country's warning, if any (R06 of the second review of eprbell/rp2#155). Example:
+# "Tax time zone: America/New_York (time zone data: system time zone database in /usr/share/zoneinfo, version 2025b)".
+def _log_tax_timezone(configuration: Configuration, country: AbstractCountry) -> None:
+    tax_timezone = configuration.tax_timezone
+    if tax_timezone is not None:
+        LOGGER.info("Tax time zone: %s (time zone data: %s)", tax_timezone.key, get_timezone_data_source(tax_timezone.key))
+        return
+    LOGGER.info("Tax time zone: none (the date of each transaction is the date of its timestamp, in the time zone of the timestamp)")
+    warning = country.get_missing_tax_timezone_warning()
+    if warning:
+        LOGGER.warning("%s", warning)
 
 
 # First year of per-wallet application of an asset, or None if all its years use universal application. The application mode of each year

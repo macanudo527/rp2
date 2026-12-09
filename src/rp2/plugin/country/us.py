@@ -130,6 +130,17 @@ class US(AbstractCountry):
     def get_per_wallet_policy(self) -> Optional[AbstractPerWalletPolicy]:
         return _US_PER_WALLET_POLICY
 
+    # Without the timezone field of the country.us section, the date of each transaction is the date of its timestamp, in the time zone of
+    # the timestamp, which can differ from the taxpayer's date: e.g. 2024-01-01T03:00:00Z is on January 1st, 2024, but on December 31st, 2023
+    # in New York. RP2 warns, without assuming a time zone. A report that reaches 2025 needs the field anyway (per-wallet application).
+    def get_missing_tax_timezone_warning(self) -> Optional[str]:
+        return (
+            "No tax time zone: the timezone field of the country.us section of the configuration file isn't set, so the date of each "
+            "transaction is the date of its timestamp, in the time zone of the timestamp (e.g. 2024-01-01T03:00:00Z is on January 1st, 2024, "
+            "but on December 31st, 2023 in New York). Set timezone to your time zone (e.g. America/New_York) to compute dates, tax years and "
+            "holding periods in it (see docs/input_files.md)"
+        )
+
 
 # US-specific entry point
 def rp2_entry() -> None:
