@@ -95,7 +95,7 @@ The tax_report_us.ods output file contains a legend sheet and a sheet per taxabl
 * Hard Forks;
 * Income;
 * Interest;
-* Investment Expenses (cryptocurrency fee paid when moving funds between two accounts owned by the same person);
+* Investment Expenses (cryptocurrency fee paid when moving funds between two accounts owned by the same person, and other fees paid in cryptocurrency, e.g. to effect an exchange: for an exchange whose transactions are linked in the input, from 2025 their value is also a cost that reduces the proceeds of its sale in Capital Gains, see [Exchanges from 2025](supported_countries.md#exchanges-from-2025));
 * Mining;
 * Staking;
 * Wages.

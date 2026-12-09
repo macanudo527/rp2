@@ -52,6 +52,7 @@
   * [If I Transfer Cryptocurrency Between Two Accounts I Own, Is the Fee Taxable?](#if-i-transfer-cryptocurrency-between-two-accounts-i-own-is-the-fee-taxable)
   * [How to Represent Fiat vs Crypto Transaction Fees?](#how-to-represent-fiat-vs-crypto-transaction-fees)
   * [How to Handle Conversion of a Cryptocurrency to Another?](#how-to-handle-conversion-of-a-cryptocurrency-to-another)
+  * [How to Link the Two Sides of an Exchange?](#how-to-link-the-two-sides-of-an-exchange)
   * [How to Handle Airdrops?](#how-to-handle-airdrops)
   * [How to Handle Donations?](#how-to-handle-donations)
   * [How to Handle Gifts?](#how-to-handle-gifts)
@@ -269,11 +270,27 @@ If there was a conversion fee and it was paid in crypto, choose one (and only on
 * if the crypto fee was paid with the crypto you are receiving (the *in-currency*), assign it to the `crypto_fee` field of the in-transaction, or
 * if the crypto fee was paid with a third cryptocurrency (neither the one you gave up nor the one you received), create a new [fee-only transaction](#how-to-handle-fee-only-defi-transactions) (`transaction_type` set to FEE) denominated in that third currency.
 
-If there was a conversion fee and it was paid in fiat, choose one (and only one) of these options:
-* assign it to the `fiat_fee` of the in-transaction, or
-* assign it to the `fiat_fee` of the out-transaction.
+If there was a conversion fee and it was paid in fiat, assign it to the `fiat_fee` of the in-transaction. RP2 doesn't use the `fiat_fee` of an out-transaction in the gain computation yet, except in the sale of a linked exchange in a country that allocates the costs of an exchange to its sale (the US from 2025, see below).
+
+You can link the two transactions, so that RP2 knows that they are the two sides of one exchange: see [How to Link the Two Sides of an Exchange?](#how-to-link-the-two-sides-of-an-exchange). Some rules depend on it: e.g. in the US, from 2025, the costs of an exchange reduce the amount realized of the coin you give, instead of being part of the cost basis of the coin you receive.
 
 See the [input files](input_files.md) section of the documentation for format details.
+
+### How to Link the Two Sides of an Exchange?
+A crypto-to-crypto exchange is a SELL of the coin you give and a BUY of the coin you receive (see [How to Handle Conversion of a Cryptocurrency to Another?](#how-to-handle-conversion-of-a-cryptocurrency-to-another)): without more information, RP2 can't tell it from an unrelated sale and purchase. To link the two transactions, use the optional columns of linked exchanges (see [input files](input_files.md#in-transaction-table-format)):
+* give the SELL a `unique_id` (e.g. the id of the exchange in the records of the broker), and fill the `exchange_out_asset` and `exchange_out_unique_id` fields of the BUY with the asset and the `unique_id` of the SELL;
+* a fee paid in a third coin to effect the exchange (a FEE out-transaction, e.g. 2 USDC) can be linked to the SELL the same way;
+* if the broker withheld part of the coins you received, enter all the coins received in the `crypto_in` of the BUY, the withheld coins in its `crypto_fee`, and why the broker withheld them in its `withholding` field: `service_fee` if they paid for its services, `backup_withholding` if they are backup withholding. Without `withholding`, RP2 treats `crypto_fee` as a fee paid with coins you held before.
+
+Example: on Coinbase you exchanged 30 ETH for 1 BTC, of which Coinbase withheld 0.001 BTC as its fee, and you paid a fee of 2 USDC. The ETH sheet has the SELL of 30 ETH, with `unique_id` x7; the BTC sheet has the BUY of 1 BTC, with `crypto_fee` 0.001, `exchange_out_asset` ETH, `exchange_out_unique_id` x7 and `withholding` service_fee; the USDC sheet has the FEE of 2 USDC, with `exchange_out_asset` ETH and `exchange_out_unique_id` x7. All the rows have the same timestamp, exchange and holder.
+
+RP2 checks the links and stops with an error that names the rows if a link is wrong: e.g. there is no SELL with that unique id in the sheet of that asset, or more than one, or the rows have different timestamps. With these columns RP2 reads the sheets of all the assets, also with `-a`, to find the other side of each link.
+
+What a link changes depends on the country:
+* in the US, for exchanges on or after January 1st, 2025 (in your tax time zone), the costs of the exchange (the fees of the BUY, a cash fee of the SELL, the linked FEE transactions and the coins withheld as a service fee) reduce the amount realized of the coins you give, and aren't part of the cost basis of the coins you receive. Coins withheld by the broker are coins received, with no gain or loss: the BUY becomes a lot of the coins kept. Coins withheld for backup withholding are tax withheld, not a cost: RP2 logs their value. Coins paid as a fee from other holdings (a linked FEE, or a `crypto_fee` without `withholding`) are still disposed of, with their gain or loss. See [Exchanges from 2025](supported_countries.md#exchanges-from-2025) for the rules and their sources;
+* before 2025 in the US, and in the other countries, the results are the same as without the link, and a `withholding` has no effect: RP2 warns about it.
+
+The full report shows a note on each transaction that a link changes. Current limitations: an exchange has one withholding purpose, and its costs can't be more than the value of its sale (RP2 stops with an error).
 
 ### How to Handle Airdrops?
 Use an in-transaction and mark the transaction type as AIRDROP. RP2 records the income at the timestamp and spot price you enter (for the moment to use in the US, see [Income and Conversions](supported_countries.md#income-and-conversions)). RP2 will collect gain/loss computations for all such transactions in a tab in the tax_report_us output. Also read question on [which tax forms to file](#which-crypto-tax-forms-to-file) and see the [input files](input_files.md) section of the documentation for format details.
