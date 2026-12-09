@@ -735,7 +735,7 @@ class TestConfiguration(unittest.TestCase):  # pylint: disable=too-many-public-m
         with self.assertRaisesRegex(RP2ValueError, "Parameter 'timestamp' value has no timezone info: .*"):
             self._configuration.type_check_timestamp_from_string("timestamp", "2020-12-01 03:59:49")
         with self.assertRaisesRegex(RP2ValueError, "hour must be in 0..23"):
-            self._configuration.type_check_timestamp_from_string("timestamp", "2020-12-01 25:59:49")
+            self._configuration.type_check_timestamp_from_string("timestamp", "2020-12-01 25:59:49 +00:00")
         with self.assertRaisesRegex(RP2ValueError, "Unknown string format: .*"):
             self._configuration.type_check_timestamp_from_string("timestamp", "foo bar baz")
 

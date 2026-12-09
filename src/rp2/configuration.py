@@ -23,7 +23,6 @@ from threading import Lock
 from typing import Any, Dict, List, Optional, Set, Tuple
 from zoneinfo import ZoneInfo
 
-from dateutil.parser import parse
 from jsonschema import validate
 
 from rp2.abstract_country import AbstractCountry
@@ -33,6 +32,7 @@ from rp2.configuration_schema import CONFIGURATION_SCHEMA
 from rp2.per_wallet_configuration import PerWalletConfiguration
 from rp2.rp2_decimal import ZERO, RP2Decimal
 from rp2.rp2_error import RP2TypeError, RP2ValueError
+from rp2.timestamp_parser import parse_timestamp
 
 MIN_DATE: date = date(1970, 1, 1)
 MAX_DATE: date = date(9999, 12, 31)
@@ -628,15 +628,11 @@ class Configuration:  # pylint: disable=too-many-public-methods
         return cls.type_check_int(name, value)
 
     @classmethod
+    # The instant of a timestamp of the input: the same text gives the same instant on every computer and on every day (see
+    # timestamp_parser.py for the accepted formats). Example: 2020-01-21 11:15:00+00:00.
     def type_check_timestamp_from_string(cls, name: str, value: str) -> datetime:
         cls.type_check_string(name, value)
-        try:
-            result: datetime = parse(value)
-        except Exception as exc:
-            raise RP2ValueError(f"Error parsing parameter '{name}': {str(exc)}") from exc
-        if result.tzinfo is None:
-            raise RP2ValueError(f"Parameter '{name}' value has no timezone info: {value}")
-        return result
+        return parse_timestamp(name, value)
 
     def type_check_exchange(self, name: str, value: str) -> str:
         self.type_check_string(name, value)
