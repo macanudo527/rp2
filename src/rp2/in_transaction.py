@@ -13,7 +13,7 @@
 # limitations under the License.
 
 from datetime import datetime
-from typing import Callable, Dict, List, Optional, Tuple
+from typing import Callable, Dict, List, NamedTuple, Optional
 
 from rp2.abstract_entry import AbstractEntry
 from rp2.abstract_transaction import AbstractTransaction
@@ -23,6 +23,12 @@ from rp2.entry_types import ExchangeLink, TransactionType, WithholdingPurpose
 from rp2.logger import LOGGER
 from rp2.rp2_decimal import FIAT_DECIMAL_MASK, ZERO, RP2Decimal
 from rp2.rp2_error import RP2Error, RP2TypeError, RP2ValueError
+
+
+# The link to the sale of an exchange and the withholding of a purchase, as read from its fields (see linked_exchange.py).
+class _ExchangeFields(NamedTuple):
+    exchange_link: Optional[ExchangeLink]
+    withholding: Optional[WithholdingPurpose]
 
 
 # The design guidelines give each field a read-only property: with the 3 per-wallet ones (originates_from, original_lot and
@@ -198,7 +204,9 @@ class InTransaction(AbstractTransaction):  # pylint: disable=too-many-public-met
         # out-transaction that models crypto_fee (see ods_parser.py).
         self.__exchange_link: Optional[ExchangeLink]
         self.__withholding: Optional[WithholdingPurpose]
-        self.__exchange_link, self.__withholding = self.__get_exchange_fields(configuration, exchange_out_asset, exchange_out_unique_id, withholding)
+        exchange_fields: _ExchangeFields = self.__get_exchange_fields(configuration, exchange_out_asset, exchange_out_unique_id, withholding)
+        self.__exchange_link = exchange_fields.exchange_link
+        self.__withholding = exchange_fields.withholding
 
         # If the values provided by the exchange doesn't match the computed one, log a warning. A derived lot doesn't: the lot it comes from
         # has the same mismatch, for all its units, and the warning was logged when that lot was created.
@@ -226,7 +234,7 @@ class InTransaction(AbstractTransaction):  # pylint: disable=too-many-public-met
     # The link to the sale of an exchange and the withholding of this row, from its fields, with their checks (see __init__()).
     def __get_exchange_fields(
         self, configuration: Configuration, exchange_out_asset: Optional[str], exchange_out_unique_id: Optional[str], withholding: Optional[str]
-    ) -> Tuple[Optional[ExchangeLink], Optional[WithholdingPurpose]]:
+    ) -> _ExchangeFields:
         description: str = f"{self.asset} {type(self).__name__} ({self.timestamp}, id {self.internal_id})"
         exchange_link: Optional[ExchangeLink] = ExchangeLink.from_fields(configuration, description, exchange_out_asset, exchange_out_unique_id)
         withholding_purpose: Optional[WithholdingPurpose] = WithholdingPurpose.from_field(description, withholding)
@@ -252,7 +260,7 @@ class InTransaction(AbstractTransaction):  # pylint: disable=too-many-public-met
                     f"{description}: the units withheld by the broker (crypto_fee {self.__crypto_fee.normalize():f}) must be fewer than the units "
                     f"received (crypto_in {self.__crypto_in.normalize():f})"
                 )
-        return (exchange_link, withholding_purpose)
+        return _ExchangeFields(exchange_link, withholding_purpose)
 
     def to_string(self, indent: int = 0, repr_format: bool = True, extra_data: Optional[List[str]] = None) -> str:
         self.configuration.type_check_positive_int("indent", indent)

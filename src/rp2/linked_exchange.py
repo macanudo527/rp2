@@ -17,6 +17,7 @@ from typing import Dict, List, Mapping, NamedTuple, Optional, Sequence, Tuple, c
 
 from rp2.abstract_country import AbstractCountry, ExchangeCostTreatment, WithholdingTreatment
 from rp2.abstract_transaction import AbstractTransaction
+from rp2.account import Account
 from rp2.entry_types import ExchangeLink, TransactionType, WithholdingPurpose
 from rp2.in_transaction import InTransaction
 from rp2.input_data import InputData
@@ -360,17 +361,19 @@ def _get_sale(asset_2_input_data: Mapping[str, InputData], link: ExchangeLink, t
             f"{link.unique_id} ({', '.join(_describe(sale) for sale in sales)}): the link is ambiguous"
         )
     sale: OutTransaction = sales[0]
-    if (transaction.timestamp, _get_account(transaction)) != (sale.timestamp, (sale.exchange, sale.holder)):
+    account: Account = _get_account(transaction)
+    if transaction.timestamp != sale.timestamp or account != _get_account(sale):
         raise RP2ValueError(
-            f"{_describe(transaction)} ({transaction.timestamp}, {'/'.join(_get_account(transaction))}) is linked to {_describe(sale)} "
+            f"{_describe(transaction)} ({transaction.timestamp}, {account.exchange}/{account.holder}) is linked to {_describe(sale)} "
             f"({sale.timestamp}, {sale.exchange}/{sale.holder}): the rows of an exchange must have the same timestamp, exchange and holder"
         )
     return sale
 
 
-def _get_account(transaction: AbstractTransaction) -> Tuple[str, str]:
+# The wallet of a row of an exchange: its exchange and holder.
+def _get_account(transaction: AbstractTransaction) -> Account:
     if isinstance(transaction, (InTransaction, OutTransaction)):
-        return (transaction.exchange, transaction.holder)
+        return Account(transaction.exchange, transaction.holder)
     raise RP2ValueError(f"Internal error: {transaction} can't be part of an exchange")
 
 
