@@ -24,7 +24,8 @@
 #
 # R11 of the second review of eprbell/rp2#155 adds sales after the switch to every scenario (test_sales_after_the_switch): on January 3rd,
 # 2025 each wallet sells all its coins, which checks the cost basis and the acquisition date that the allocated pieces carry into a sale, and
-# the holding period on the one-year boundary.
+# the holding period on the one-year boundary. It also adds a scenario with ties, a stated acquisition total and a transfer fee worth less
+# than RP2's precision whose coin has a material cost basis (R13, R19 and R20 of the same review).
 #
 # Example ("Mixed" below): buy 10 coins for $110 each on Coinbase (lot 1) and 20 for $120 each on Kraken (lot 2), send 5 from Kraken to
 # BlockFi receiving 4 (1 coin of fee), and sell 2 on BlockFi. With FIFO, universal application pays the fee and the sale with lot 1, so the
@@ -93,7 +94,8 @@ def _day(day: int) -> str:
 
 
 # A scenario: transactions (all in 2024), wallet order and, for each method, the expected unused lots in the order of the method (lot, coins)
-# and the expected allocated pieces in the order they are allocated (wallet, lot, coins). Lots are named by their unique id.
+# and the expected allocated pieces in the order they are allocated (wallet, lot, coins). Lots are named by their unique id. The cost basis
+# of a coin is the stated total of its lot (fiat_in_with_fee) divided by its coins, or else its price plus its share of the fee.
 class _Scenario(NamedTuple):
     description: str
     transactions: List[object]
@@ -352,7 +354,51 @@ _SCENARIOS: List[_Scenario] = [
             "lofo": [(_KRAKEN, "2", "8"), (_COINBASE, "2", "2")],
         },
     ),
+    _Scenario(
+        # R11 of the second review of eprbell/rp2#155: lots 2 and 3 tie (same instant and price), lot 1 has a stated total (10 coins at $110
+        # for $1,105: $110.50 per coin, R19), and the transfer of day 4, at $0.000000000001 per coin, has a fee of 0.04 coins: worth
+        # $0.00000000000004, less than RP2's precision (13 decimals), while the coins cost $4.42 or $4.80 (R20).
+        description="Ties, a stated total and a worthless fee",
+        transactions=[
+            _In("1", _day(1), "Coinbase", "Buy", "110", "10", fiat_in_with_fee="1105"),
+            _In("2", _day(2), "Kraken", "Buy", "120", "10"),
+            _In("3", _day(2), "BlockFi", "Buy", "120", "10"),
+            _Intra("4", _day(4), "Kraken", "Coinbase", "0.000000000001", "5", "4.96"),
+        ],
+        wallet_order=(_BLOCKFI, _KRAKEN, _COINBASE),
+        # At the switch BlockFi holds 10, Kraken 5 and Coinbase 14.96. The fee coins are a disposal: FIFO and LOFO pay them with lot 1 (oldest,
+        # cheapest), LIFO with lot 3 and HIFO with lot 2. Lots 2 and 3 tie in every order (same instant and price), and the lower row comes
+        # first, except with LIFO (see test_worthless_fee_before_the_switch for the loss).
+        method_2_unused_lots={
+            "fifo": [("1", "9.96"), ("2", "10"), ("3", "10")],
+            "lifo": [("3", "9.96"), ("2", "10"), ("1", "10")],
+            "hifo": [("2", "9.96"), ("3", "10"), ("1", "10")],
+            "lofo": [("1", "9.96"), ("2", "10"), ("3", "10")],
+        },
+        method_2_pieces={
+            "fifo": [(_BLOCKFI, "1", "9.96"), (_BLOCKFI, "2", "0.04"), (_KRAKEN, "2", "5"), (_COINBASE, "2", "4.96"), (_COINBASE, "3", "10")],
+            "lifo": [(_BLOCKFI, "3", "9.96"), (_BLOCKFI, "2", "0.04"), (_KRAKEN, "2", "5"), (_COINBASE, "2", "4.96"), (_COINBASE, "1", "10")],
+            "hifo": [(_BLOCKFI, "2", "9.96"), (_BLOCKFI, "3", "0.04"), (_KRAKEN, "3", "5"), (_COINBASE, "3", "4.96"), (_COINBASE, "1", "10")],
+            "lofo": [(_BLOCKFI, "1", "9.96"), (_BLOCKFI, "2", "0.04"), (_KRAKEN, "2", "5"), (_COINBASE, "2", "4.96"), (_COINBASE, "3", "10")],
+        },
+    ),
 ]
+
+
+# The cost basis per coin and the acquisition date (e.g. "2024-01-02") of each lot of transactions, by unique id: the stated total divided by
+# the coins, or the price plus the fee per coin. Example: 10 coins at $110 with a stated total of $1,105 cost $110.50 each.
+def _get_lot_costs_and_dates(transactions: List[object]) -> Dict[str, Tuple[RP2Decimal, str]]:
+    result: Dict[str, Tuple[RP2Decimal, str]] = {}
+    for transaction in transactions:
+        if isinstance(transaction, _In):
+            coins: RP2Decimal = RP2Decimal(transaction.crypto_in)
+            total: RP2Decimal = (
+                RP2Decimal(transaction.fiat_in_with_fee)
+                if transaction.fiat_in_with_fee
+                else RP2Decimal(transaction.spot_price) * coins + RP2Decimal(transaction.fiat_fee or "0")
+            )
+            result[transaction.unique_id] = (total / coins, transaction.timestamp[:10])
+    return result
 
 
 # Whether coins bought on acquisition_date (e.g. "2024-01-02") and sold on _SALE_DATE are long-term, computed independently of the US plugin:
@@ -385,11 +431,7 @@ class TestOpeningAllocationMatrix(AbstractPerWalletTest):
     # with the cost basis and acquisition date of their lot), whether the allocation is automatic, and what the wallets hold afterwards.
     def test_opening_allocation_matrix(self) -> None:
         for scenario in _SCENARIOS:
-            lot_2_price_and_date = {
-                transaction.unique_id: (RP2Decimal(transaction.spot_price), transaction.timestamp[:10])
-                for transaction in scenario.transactions
-                if isinstance(transaction, _In)
-            }
+            lot_2_cost_and_date: Dict[str, Tuple[RP2Decimal, str]] = _get_lot_costs_and_dates(scenario.transactions)
             for method_name in _METHODS:
                 with self.subTest(scenario=scenario.description, method=method_name):
                     opening_allocation, holdings = self._allocate(scenario.transactions, method_name, scenario.wallet_order)
@@ -410,7 +452,7 @@ class TestOpeningAllocationMatrix(AbstractPerWalletTest):
                         for piece in opening_allocation.allocated_lots
                     ]
                     want_pieces: List[_Piece] = [
-                        _Piece(wallet, lot, RP2Decimal(coins), lot_2_price_and_date[lot][0] * RP2Decimal(coins), lot_2_price_and_date[lot][1])
+                        _Piece(wallet, lot, RP2Decimal(coins), lot_2_cost_and_date[lot][0] * RP2Decimal(coins), lot_2_cost_and_date[lot][1])
                         for wallet, lot, coins in scenario.method_2_pieces[method_name]
                     ]
                     self.assertEqual(got_pieces, want_pieces)
@@ -467,22 +509,18 @@ class TestOpeningAllocationMatrix(AbstractPerWalletTest):
     def test_sales_after_the_switch(self) -> None:
         holding_periods: Set[bool] = set()
         for scenario in _SCENARIOS:
-            lot_2_price_and_date = {
-                transaction.unique_id: (RP2Decimal(transaction.spot_price), transaction.timestamp[:10])
-                for transaction in scenario.transactions
-                if isinstance(transaction, _In)
-            }
+            lot_2_cost_and_date: Dict[str, Tuple[RP2Decimal, str]] = _get_lot_costs_and_dates(scenario.transactions)
             for method_name in _METHODS:
                 with self.subTest(scenario=scenario.description, method=method_name):
                     wallet_2_coins: Dict[Account, RP2Decimal] = {}
                     want_disposals: Dict[_HeldLot, _Disposal] = {}
                     for wallet, lot, coins in scenario.method_2_pieces[method_name]:
                         wallet_2_coins[wallet] = wallet_2_coins.get(wallet, ZERO) + RP2Decimal(coins)
-                        price, acquisition_date = lot_2_price_and_date[lot]
+                        cost, acquisition_date = lot_2_cost_and_date[lot]
                         key = _HeldLot(wallet, lot)
                         disposal = want_disposals.get(key, _Disposal(ZERO, ZERO, acquisition_date, _is_long_term(acquisition_date)))
                         want_disposals[key] = disposal._replace(
-                            coins=disposal.coins + RP2Decimal(coins), cost_basis=disposal.cost_basis + price * RP2Decimal(coins)
+                            coins=disposal.coins + RP2Decimal(coins), cost_basis=disposal.cost_basis + cost * RP2Decimal(coins)
                         )
                     sales: List[_Out] = [
                         _Out(f"s{index}", _SALE_INSTANT, wallet.exchange, "200", f"{coins}", holder=wallet.holder)
@@ -496,6 +534,26 @@ class TestOpeningAllocationMatrix(AbstractPerWalletTest):
         # The sales are on both sides of the boundary: long-term (lots bought on January 2nd, 2024) and short-term (the later ones).
         both_holding_periods: Set[bool] = {False, True}
         self.assertEqual(holding_periods, both_holding_periods)
+
+    # In "Ties, a stated total and a worthless fee", the fee of day 4 is worth less than RP2's precision, but its coins aren't: it's a
+    # disposal of 0.04 coins of the lot of the method, whose cost basis is a loss (R20): $4.42 for lot 1, whose coins cost $110.50 each from
+    # its stated total (R19), and $4.80 for lots 2 and 3.
+    def test_worthless_fee_before_the_switch(self) -> None:
+        scenarios: List[_Scenario] = [scenario for scenario in _SCENARIOS if scenario.description == "Ties, a stated total and a worthless fee"]
+        self.assertEqual(len(scenarios), 1)
+        method_2_fee: Dict[str, Tuple[str, str]] = {"fifo": ("1", "4.42"), "lifo": ("3", "4.8"), "hifo": ("2", "4.8"), "lofo": ("1", "4.42")}
+        for method_name, (lot, cost_basis) in method_2_fee.items():
+            with self.subTest(method=method_name):
+                configuration = _create_configuration(_per_wallet_configuration(method_name, scenarios[0].wallet_order))
+                input_data = self._create_input_data(configuration, scenarios[0].transactions)
+                computed_data = compute_tax_per_wallet(configuration, self._create_accounting_engine({1970: _METHODS[method_name]}), input_data)
+                fees: List[Tuple[str, RP2Decimal, RP2Decimal, RP2Decimal]] = [
+                    (gain_loss.acquired_lot.original_lot.unique_id, gain_loss.crypto_amount, gain_loss.fiat_cost_basis, gain_loss.fiat_gain)
+                    for gain_loss in computed_data.gain_loss_set
+                    if isinstance(gain_loss, GainLoss) and gain_loss.taxable_event.unique_id == "4" and gain_loss.acquired_lot is not None
+                ]
+                want_fees: List[Tuple[str, RP2Decimal, RP2Decimal, RP2Decimal]] = [(lot, RP2Decimal("0.04"), RP2Decimal(cost_basis), -RP2Decimal(cost_basis))]
+                self.assertEqual(fees, want_fees)
 
     # The prototype rejected an empty input. RP2 has no such input: an asset without transactions before the switch has nothing to allocate.
     def test_nothing_to_allocate(self) -> None:
