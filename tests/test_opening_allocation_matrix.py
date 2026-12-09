@@ -22,6 +22,10 @@
 # each method (FIFO, LIFO, HIFO and LOFO, used both for 2024 and as the allocation method). The prototype's per-wallet remaining amounts,
 # prices of its artificial transfers, artificial transfers and artificial ids are not used: they don't exist in the production path.
 #
+# R11 of the second review of eprbell/rp2#155 adds sales after the switch to every scenario (test_sales_after_the_switch): on January 3rd,
+# 2025 each wallet sells all its coins, which checks the cost basis and the acquisition date that the allocated pieces carry into a sale, and
+# the holding period on the one-year boundary.
+#
 # Example ("Mixed" below): buy 10 coins for $110 each on Coinbase (lot 1) and 20 for $120 each on Kraken (lot 2), send 5 from Kraken to
 # BlockFi receiving 4 (1 coin of fee), and sell 2 on BlockFi. With FIFO, universal application pays the fee and the sale with lot 1, so the
 # unused lots are 7 coins of lot 1 and 20 of lot 2. At the switch BlockFi holds 2, Kraken 15 and Coinbase 10. With the wallet order BlockFi,
@@ -46,17 +50,19 @@
 # a known wallet without funds in the order (it gets nothing), and a wallet that isn't in the configuration is still an error.
 
 import unittest
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
-from typing import Dict, List, NamedTuple, Optional, Tuple
+from typing import Dict, List, NamedTuple, Optional, Set, Tuple
 
 from per_wallet_common import _BLOCKFI, _COINBASE, _CONFIGURATION_PATH, _KRAKEN, AbstractPerWalletTest, _create_configuration, _In, _Intra, _Out
 
 from rp2.abstract_accounting_method import AbstractAccountingMethod
 from rp2.account import Account
 from rp2.configuration import Configuration
+from rp2.gain_loss import GainLoss
 from rp2.in_transaction import InTransaction
 from rp2.opening_allocation import OpeningAllocation, UnusedLot
+from rp2.out_transaction import OutTransaction
 from rp2.per_wallet_configuration import PerWalletConfiguration
 from rp2.plugin.accounting_method.fifo import AccountingMethod as AccountingMethodFIFO
 from rp2.plugin.accounting_method.hifo import AccountingMethod as AccountingMethodHIFO
@@ -76,6 +82,9 @@ _METHODS: Dict[str, AbstractAccountingMethod] = {
     "lofo": AccountingMethodLOFO(),
 }
 _SWITCH = datetime(2025, 1, 1, tzinfo=timezone.utc)
+# The sales after the switch (see test_sales_after_the_switch()): on the first anniversary of day 2 of the scenarios.
+_SALE_INSTANT = "2025-01-03T12:00:00+00:00"
+_SALE_DATE = date(2025, 1, 3)
 
 
 # Timestamp of day N of a prototype scenario: January 1st, 2024 plus N days (day 1 is January 2nd).
@@ -115,6 +124,22 @@ class _Held(NamedTuple):
 class _HeldLot(NamedTuple):
     wallet: Account
     lot: str
+
+
+# The coins of a lot that a wallet sold after the switch: how many, their cost basis, the acquisition date of the lot and whether the gain
+# or loss is long-term.
+class _Disposal(NamedTuple):
+    coins: RP2Decimal
+    cost_basis: RP2Decimal
+    acquisition_date: str
+    is_long_term: bool
+
+
+# Result of a run with sales after the switch (see TestOpeningAllocationMatrix._sell()): what each wallet sold of each lot, and what it holds
+# at the end.
+class _SaleRun(NamedTuple):
+    disposals: Dict[_HeldLot, _Disposal]
+    holdings: Dict[_HeldLot, _Held]
 
 
 # Result of an allocation run (see TestOpeningAllocationMatrix._allocate()).
@@ -330,6 +355,14 @@ _SCENARIOS: List[_Scenario] = [
 ]
 
 
+# Whether coins bought on acquisition_date (e.g. "2024-01-02") and sold on _SALE_DATE are long-term, computed independently of the US plugin:
+# the sale must be after the first anniversary of the purchase (the same month and day a year later: none of these purchases is on
+# February 29th). Example: bought on January 2nd, 2024, sold on January 3rd, 2025: long-term; bought on January 3rd, 2024: short-term.
+def _is_long_term(acquisition_date: str) -> bool:
+    purchase: date = date.fromisoformat(acquisition_date)
+    return _SALE_DATE > purchase.replace(year=purchase.year + 1)
+
+
 def _per_wallet_configuration(method_name: str, wallet_order: Tuple[Account, ...]) -> PerWalletConfiguration:
     return PerWalletConfiguration(timezone_name="UTC", unused_basis_allocation_method=method_name, unused_basis_allocation_wallet_order=wallet_order)
 
@@ -400,6 +433,69 @@ class TestOpeningAllocationMatrix(AbstractPerWalletTest):
                         held = want_holdings.get(key, _Held(ZERO, ZERO, ""))
                         want_holdings[key] = _Held(held.coins + piece.coins, held.cost_basis + piece.cost_basis, piece.acquisition_date)
                     self.assertEqual(holdings, want_holdings)
+
+    # The transactions of a scenario and the sales after the switch (whose unique ids are sale_ids), computed with the method: what each
+    # wallet sold of each original lot, and what it holds at the end.
+    def _sell(self, transactions: List[object], method_name: str, wallet_order: Tuple[Account, ...], sale_ids: List[str]) -> _SaleRun:
+        configuration = _create_configuration(_per_wallet_configuration(method_name, wallet_order))
+        input_data = self._create_input_data(configuration, transactions)
+        computed_data = compute_tax_per_wallet(configuration, self._create_accounting_engine({1970: _METHODS[method_name]}), input_data)
+        disposals: Dict[_HeldLot, _Disposal] = {}
+        for gain_loss in computed_data.gain_loss_set:
+            if not isinstance(gain_loss, GainLoss) or gain_loss.taxable_event.unique_id not in sale_ids or gain_loss.acquired_lot is None:
+                continue
+            sale = gain_loss.taxable_event
+            assert isinstance(sale, OutTransaction)
+            lot = gain_loss.acquired_lot
+            key = _HeldLot(Account(sale.exchange, sale.holder), lot.original_lot.unique_id)
+            disposal = disposals.get(key, _Disposal(ZERO, ZERO, str(lot.cost_basis_timestamp.date()), gain_loss.is_long_term_capital_gains()))
+            # Each piece of a lot is long-term or not, like the first one: they share the acquisition date of the lot.
+            self.assertEqual((disposal.acquisition_date, disposal.is_long_term), (str(lot.cost_basis_timestamp.date()), gain_loss.is_long_term_capital_gains()))
+            disposals[key] = disposal._replace(coins=disposal.coins + gain_loss.crypto_amount, cost_basis=disposal.cost_basis + gain_loss.fiat_cost_basis)
+        holdings: Dict[_HeldLot, _Held] = {}
+        for wallet_lot in computed_data.wallet_lots or []:
+            key = _HeldLot(wallet_lot.account, wallet_lot.original_lot.unique_id)
+            held = holdings.get(key, _Held(ZERO, ZERO, ""))
+            holdings[key] = _Held(held.coins + wallet_lot.amount, held.cost_basis + wallet_lot.cost_basis, str(wallet_lot.acquisition_timestamp.date()))
+        return _SaleRun(disposals, holdings)
+
+    # Each scenario with each method, then sales after the switch: on January 3rd, 2025 every wallet sells all its coins at $200. The sales
+    # take exactly the pieces allocated to the wallet (all of them, whatever the order of the method), with the cost basis and the
+    # acquisition date of their lot, which decides the holding period: the sale day is on the one-year boundary of the scenarios. Example:
+    # in "Mixed" with FIFO, Kraken sells 5 coins of lot 1 (bought for $110 on January 2nd, 2024: long-term, sold the day after its
+    # anniversary) and 10 of lot 2 (bought for $120 on January 3rd, 2024: short-term, sold on its anniversary).
+    def test_sales_after_the_switch(self) -> None:
+        holding_periods: Set[bool] = set()
+        for scenario in _SCENARIOS:
+            lot_2_price_and_date = {
+                transaction.unique_id: (RP2Decimal(transaction.spot_price), transaction.timestamp[:10])
+                for transaction in scenario.transactions
+                if isinstance(transaction, _In)
+            }
+            for method_name in _METHODS:
+                with self.subTest(scenario=scenario.description, method=method_name):
+                    wallet_2_coins: Dict[Account, RP2Decimal] = {}
+                    want_disposals: Dict[_HeldLot, _Disposal] = {}
+                    for wallet, lot, coins in scenario.method_2_pieces[method_name]:
+                        wallet_2_coins[wallet] = wallet_2_coins.get(wallet, ZERO) + RP2Decimal(coins)
+                        price, acquisition_date = lot_2_price_and_date[lot]
+                        key = _HeldLot(wallet, lot)
+                        disposal = want_disposals.get(key, _Disposal(ZERO, ZERO, acquisition_date, _is_long_term(acquisition_date)))
+                        want_disposals[key] = disposal._replace(
+                            coins=disposal.coins + RP2Decimal(coins), cost_basis=disposal.cost_basis + price * RP2Decimal(coins)
+                        )
+                    sales: List[_Out] = [
+                        _Out(f"s{index}", _SALE_INSTANT, wallet.exchange, "200", f"{coins}", holder=wallet.holder)
+                        for index, (wallet, coins) in enumerate(sorted(wallet_2_coins.items()))
+                    ]
+                    run: _SaleRun = self._sell([*scenario.transactions, *sales], method_name, scenario.wallet_order, [sale.unique_id for sale in sales])
+                    self.assertEqual(run.disposals, want_disposals)
+                    no_holdings: Dict[_HeldLot, _Held] = {}
+                    self.assertEqual(run.holdings, no_holdings)
+                    holding_periods.update(disposal.is_long_term for disposal in run.disposals.values())
+        # The sales are on both sides of the boundary: long-term (lots bought on January 2nd, 2024) and short-term (the later ones).
+        both_holding_periods: Set[bool] = {False, True}
+        self.assertEqual(holding_periods, both_holding_periods)
 
     # The prototype rejected an empty input. RP2 has no such input: an asset without transactions before the switch has nothing to allocate.
     def test_nothing_to_allocate(self) -> None:
