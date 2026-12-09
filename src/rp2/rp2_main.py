@@ -36,7 +36,7 @@ from rp2.balance import CRYPTO_BALANCE_DECIMAL_MASK, BalanceSet
 from rp2.computed_data import ComputedData
 from rp2.configuration import MAX_DATE, MIN_DATE, REPORT_GENERATOR_PACKAGE, Configuration
 from rp2.input_data import InputData
-from rp2.linked_exchange import LinkedExchange, resolve_linked_exchanges
+from rp2.linked_exchange import LinkedExchange, apply_linked_exchanges, resolve_linked_exchanges
 from rp2.localization import set_generation_language
 from rp2.logger import LOG_FILE, LOGGER
 from rp2.ods_parser import open_ods, parse_ods
@@ -154,6 +154,9 @@ def _rp2_main_internal(country: AbstractCountry) -> None:  # pylint: disable=too
         if configuration.has_exchange_links:
             linked_exchanges: List[LinkedExchange] = resolve_linked_exchanges(read_asset_2_input_data)
             LOGGER.info("Linked exchanges: %d", len(linked_exchanges))
+            # The country decides what the links change: e.g. in the US, from 2025, the costs of an exchange reduce the amount realized of
+            # its sale instead of being part of the cost basis of its purchase.
+            read_asset_2_input_data = apply_linked_exchanges(country, read_asset_2_input_data, linked_exchanges)
         # The application mode of every asset is resolved (and the configuration checked against it) before any computation starts.
         asset_2_input_data: Dict[str, InputData] = {asset: read_asset_2_input_data[asset] for asset in assets}
         _check_accounting_method_years(years_2_accounting_method_names, asset_2_input_data)

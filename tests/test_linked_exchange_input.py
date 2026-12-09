@@ -26,7 +26,6 @@ from tempfile import TemporaryDirectory
 from typing import Dict, List, Optional
 
 from linked_exchange_common import HEADER_SECTIONS, AssetRows, InputRow, buy, fee, run_rp2_on, sell, write_input
-from ods_diff import read_sheet_rows
 
 from rp2.configuration import Configuration
 from rp2.entry_types import ExchangeLink, WithholdingPurpose
@@ -276,28 +275,6 @@ class TestLinkedExchangeInput(unittest.TestCase):
         run_result = run_rp2_on(ROOT_PATH / Path("output") / Path(self.__module__) / Path("broken_sheet"), broken_sheet, ["rp2_us", "-m", "fifo", "-a", "B1"])
         self.assertNotEqual(run_result.returncode, 0)
         self.assertIn("B3", run_result.output)
-
-    # Links don't change the results yet: a run with the columns filled has the reports of a run with the columns blank. The withheld 0.1 B2
-    # is still a fee paid with the oldest B2 (FIFO): $20 of basis for $30, in the Investment Expenses sheet.
-    def test_links_without_tax_effect(self) -> None:
-        linked: Dict[str, AssetRows] = {
-            "B1": AssetRows([_B1_PURCHASE], [sell(_TIME, "B1", 30.0, 10.0, "s1")]),
-            "B2": AssetRows(
-                [_B2_PURCHASE, buy(_TIME, "B2", 1.0, 300.0, "b2", crypto_fee=0.1, out_asset="B1", out_unique_id="s1", withholding="service_fee")], []
-            ),
-        }
-        unlinked: Dict[str, AssetRows] = {**linked, "B2": AssetRows([_B2_PURCHASE, buy(_TIME, "B2", 1.0, 300.0, "b2", crypto_fee=0.1)], [])}
-        reports: List[List[List[str]]] = []
-        for name, rows in (("linked", linked), ("unlinked", unlinked)):
-            run_result = run_rp2_on(ROOT_PATH / Path("output") / Path(self.__module__) / Path(name), rows)
-            self.assertEqual(run_result.returncode, 0, msg=run_result.output)
-            path: Path = run_result.get_report_path("tax_report_us")
-            reports.append([row[:6] for sheet in ("Capital Gains", "Investment Expenses") for row in read_sheet_rows(path, sheet) or [] if row[:1] != [""]])
-        self.assertEqual(reports[0], reports[1])
-        b1_sale: List[str] = ["30.0", "B1", "06/01/2024", "03/01/2025", "300.0", "300.0"]
-        b2_fee: List[str] = ["0.1", "B2", "06/01/2024", "03/01/2025", "30.0", "20.0"]
-        self.assertIn(b1_sale, reports[0])
-        self.assertIn(b2_fee, reports[0])
 
 
 if __name__ == "__main__":

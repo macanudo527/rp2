@@ -13,7 +13,7 @@
 # limitations under the License.
 
 
-from datetime import datetime
+from datetime import date, datetime
 from enum import Enum
 from typing import TYPE_CHECKING, List, Optional, Set
 
@@ -35,6 +35,18 @@ if TYPE_CHECKING:
 #   a $400 loss.
 class TransferFeeTreatment(Enum):
     DISPOSAL = "disposal"
+
+
+# How a country treats the costs of a crypto-to-crypto exchange whose rows are linked in the input (see linked_exchange.py).
+class ExchangeCostTreatment(Enum):
+    # As without the link (RP2 1.7.2): the fees of the purchase are part of the cost basis of the asset received, and a fee paid in another
+    # asset (a FEE row) is a disposal of that asset that doesn't change the sale.
+    ACQUISITION = "acquisition"
+    # The costs of the exchange reduce the amount realized of the sale of the asset given, and aren't part of the cost basis of the asset
+    # received: the fees of the purchase (a cash fee, or a crypto fee paid with units held before) and the value of the FEE rows linked to
+    # the exchange. Units paid as a fee are still a disposal, with their gain or loss. Example: 30 ETH worth $300 exchanged for 1 BTC worth
+    # $300 with a $5 cash fee: the sale of the ETH has an amount realized of $295, and the BTC has a cost basis of $300 instead of $305.
+    DISPOSITION = "disposition"
 
 
 class AbstractCountry:
@@ -133,6 +145,11 @@ class AbstractCountry:
     # taxpayer's time zone can warn that they may differ (see the US plugin). None by default: e.g. countries without a tax time zone setting.
     def get_missing_tax_timezone_warning(self) -> Optional[str]:
         return None
+
+    # How the country treats the costs of an exchange whose rows are linked in the input, on the given tax date (see ExchangeCostTreatment).
+    # ACQUISITION by default, as without the link: a country plugin overrides it to apply its own rules (see the US plugin).
+    def get_exchange_cost_treatment(self, tax_date: date) -> ExchangeCostTreatment:  # pylint: disable=unused-argument
+        return ExchangeCostTreatment.ACQUISITION
 
     # How the country treats the fee of a transfer between the taxpayer's own wallets (see TransferFeeTreatment). Every country plugin must
     # state it: RP2 doesn't assume the treatment of another country.

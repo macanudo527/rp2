@@ -28,7 +28,7 @@ from ods_diff import write_ods_input
 InputRow = List[Union[str, float]]
 
 # The columns of the IN table: the 14 of input_file_common.py, then crypto_fee, exchange_out_asset, exchange_out_unique_id and withholding.
-# The OUT table has exchange_out_asset and exchange_out_unique_id in the same columns.
+# The OUT table has fiat_fee (a cash fee of a sale), exchange_out_asset and exchange_out_unique_id in the same columns.
 HEADER_SECTIONS: str = """
 [in_header]
 timestamp = 0
@@ -58,6 +58,7 @@ spot_price = 8
 crypto_out_no_fee = 7
 crypto_fee = 9
 crypto_out_with_fee = 10
+fiat_fee = 11
 unique_id = 12
 notes = 13
 exchange_out_asset = 15
@@ -110,7 +111,7 @@ OUT_HEADER: InputRow = [
     "Spot Price",
     "Crypto Fee",
     "Out With Fee",
-    "",
+    "Fiat Fee",
     "Unique ID",
     "Notes",
     "",
@@ -147,9 +148,18 @@ def buy(
     return result
 
 
-# A SELL of the given asset (crypto_out units at spot_price, and crypto_fee units of fee).
-def sell(timestamp: str, asset: str, crypto_out: float, spot_price: float, unique_id: str, crypto_fee: float = 0.0, exchange: str = "Coinbase") -> InputRow:
-    return [timestamp, exchange, "Bob", "", "", "Sell", asset, crypto_out, spot_price, crypto_fee, "", "", unique_id, "", "", "", "", ""]
+# A SELL of the given asset (crypto_out units at spot_price), with crypto_fee units of fee or a cash fee (fiat_fee), if given.
+def sell(
+    timestamp: str,
+    asset: str,
+    crypto_out: float,
+    spot_price: float,
+    unique_id: str,
+    crypto_fee: float = 0.0,
+    exchange: str = "Coinbase",
+    fiat_fee: Union[str, float] = "",
+) -> InputRow:
+    return [timestamp, exchange, "Bob", "", "", "Sell", asset, crypto_out, spot_price, crypto_fee, "", fiat_fee, unique_id, "", "", "", "", ""]
 
 
 # A FEE of crypto_fee units of the given asset, linked to the sale of an exchange (out_asset and out_unique_id), if given.

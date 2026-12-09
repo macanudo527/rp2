@@ -44,6 +44,7 @@ class OutTransaction(AbstractTransaction):
         exchange_out_asset: Optional[str] = None,
         exchange_out_unique_id: Optional[str] = None,
         withholding: Optional[str] = None,
+        fiat_exchange_costs: Optional[RP2Decimal] = None,
     ) -> None:
         super().__init__(configuration, timestamp, asset, transaction_type, spot_price, row, unique_id, notes)
 
@@ -113,6 +114,22 @@ class OutTransaction(AbstractTransaction):
         if self.__withholding is not None and self.__exchange_link is None:
             raise RP2ValueError(f"{description}: 'withholding' needs the link to the sale of the exchange ('exchange_out_asset' and 'exchange_out_unique_id')")
 
+        # The costs of the exchange whose sale this is, recorded in other rows (the fees of its purchase and the FEE rows linked to it), when
+        # the country allocates them to the sale (see linked_exchange.py and ExchangeCostTreatment): they reduce the amount realized, so they
+        # can't be more than the value of the sale. Example: 30 ETH sold for $300 in an exchange with a $5 fee on the purchase side: the taxable
+        # amount is $295.
+        self.__fiat_exchange_costs: RP2Decimal = (
+            configuration.type_check_positive_decimal("fiat_exchange_costs", fiat_exchange_costs) if fiat_exchange_costs is not None else ZERO
+        )
+        if self.__fiat_exchange_costs > ZERO:
+            if self.transaction_type != TransactionType.SELL:
+                raise RP2ValueError(f"{description}: only a SELL out-transaction can have the costs of an exchange, not a {self.transaction_type.name}")
+            if self.__fiat_exchange_costs > self.__fiat_out_no_fee:
+                raise RP2ValueError(
+                    f"{description}: the costs of the exchange ({self.__fiat_exchange_costs.normalize():f}) are more than the value of the sale "
+                    f"({self.__fiat_out_no_fee.normalize():f})"
+                )
+
         # If the values provided by the exchange doesn't match the computed one, log a warning. Units are compared with RP2Decimal's precision
         # (13 decimals) and shown as they are: RP2 uses crypto_out_with_fee for the units that leave the wallet (in the balances too). Example:
         # crypto_out_no_fee = 1, crypto_fee = 0.01 and crypto_out_with_fee = 1.01000001.
@@ -174,6 +191,8 @@ class OutTransaction(AbstractTransaction):
             class_specific_data.append(f"exchange_link={self.exchange_link}")
         if self.withholding is not None:
             class_specific_data.append(f"withholding={self.withholding.value}")
+        if self.fiat_exchange_costs > ZERO:
+            class_specific_data.append(f"fiat_exchange_costs={self.fiat_exchange_costs:.4f}")
         if extra_data:
             class_specific_data.extend(extra_data)
 
@@ -230,11 +249,18 @@ class OutTransaction(AbstractTransaction):
             return self.crypto_fee
         return self.crypto_out_no_fee
 
+    # The amount realized: for a sale in an exchange, net of the costs of the exchange recorded in other rows (see fiat_exchange_costs).
     @property
     def fiat_taxable_amount(self) -> RP2Decimal:
         if self.transaction_type == TransactionType.FEE:
             return self.fiat_fee
-        return self.fiat_out_no_fee
+        return self.fiat_out_no_fee - self.fiat_exchange_costs
+
+    # The costs of the exchange whose sale this is, recorded in other rows of the input, when the country allocates them to the sale (see
+    # linked_exchange.py): they reduce the taxable amount.
+    @property
+    def fiat_exchange_costs(self) -> RP2Decimal:
+        return self.__fiat_exchange_costs
 
     @property
     def crypto_deduction(self) -> RP2Decimal:
