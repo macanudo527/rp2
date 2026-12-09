@@ -87,9 +87,10 @@ def resolve_linked_exchanges(asset_2_input_data: Mapping[str, InputData]) -> Lis
 # The input data with the treatment that the country gives to the linked exchanges, for the assets of asset_2_input_data, which has the
 # sheets of all the assets. For each exchange, on its tax date:
 # 1. the units that the broker withheld from the units received, if any, get the treatment that the country gives them for the purpose of the
-#    withholding (see AbstractCountry.get_withholding_treatment()). With WithholdingTreatment.WITHHELD_FEE, the purchase becomes a lot of the
-#    units kept, whose fee is the value of the withheld units, and the fee-only out-transaction that modeled them is removed: they have no gain
-#    or loss. With WithholdingTreatment.CRYPTO_FEE, RP2 warns that the withholding has no effect;
+#    withholding (see AbstractCountry.get_withholding_treatment()). With WithholdingTreatment.WITHHELD_FEE or WITHHELD_TAX, the purchase
+#    becomes a lot of the units kept, and the fee-only out-transaction that modeled the withheld units is removed: they have no gain or loss.
+#    With WITHHELD_FEE, the fee of the lot is the value of the withheld units; with WITHHELD_TAX, the lot has no fee, and RP2 logs the tax
+#    withheld. With WithholdingTreatment.CRYPTO_FEE, RP2 warns that the withholding has no effect;
 # 2. the costs of the exchange get the treatment that the country gives them (see AbstractCountry.get_exchange_cost_treatment()). With
 #    ExchangeCostTreatment.DISPOSITION, they reduce the amount realized of the sale and aren't part of the cost basis of the purchase. The
 #    costs are:
@@ -133,7 +134,8 @@ def _apply_withholding(country: AbstractCountry, exchange: LinkedExchange, curre
         return exchange
     purpose: WithholdingPurpose = withheld_units.withholding
     units: str = f"{withheld_units.crypto_fee.normalize():f} {purchase.asset}"
-    if country.get_withholding_treatment(exchange.sale.tax_date, purpose) == WithholdingTreatment.CRYPTO_FEE:
+    treatment: WithholdingTreatment = country.get_withholding_treatment(exchange.sale.tax_date, purpose)
+    if treatment == WithholdingTreatment.CRYPTO_FEE:
         LOGGER.warning(
             "%s has withholding %s, but RP2 has no treatment of withheld units for the country (%s) on %s: its crypto_fee (%s) is a fee paid with "
             "units held before, with its gain or loss, as without the withholding",
@@ -145,14 +147,30 @@ def _apply_withholding(country: AbstractCountry, exchange: LinkedExchange, curre
         )
         return exchange
     withheld_value: RP2Decimal = purchase.fiat_in_no_fee * withheld_units.crypto_fee / purchase.crypto_in
-    lot: InTransaction = _get_lot_of_units_kept(
-        purchase,
-        withheld_units.crypto_fee,
-        withheld_value,
-        f"The broker withheld {units} ({_format(withheld_value, currency)}) of the {purchase.crypto_in.normalize():f} {purchase.asset} received "
-        f"({purpose.name.lower()}): they're units received, which pay a fee of the exchange with {_describe(exchange.sale)}, with no gain or loss. "
-        "This lot has the units kept, and its fee is the value of the withheld units",
+    # E.g. "0.1 B2 (30 USD) of the 1 B2 received (service_fee)".
+    withheld: str = (
+        f"{units} ({_format(withheld_value, currency)}) of the {purchase.crypto_in.normalize():f} {purchase.asset} received ({purpose.name.lower()})"
     )
+    lot: InTransaction
+    if treatment == WithholdingTreatment.WITHHELD_FEE:
+        lot = _get_lot_of_units_kept(
+            purchase,
+            withheld_units.crypto_fee,
+            withheld_value,
+            withheld_value,
+            f"The broker withheld {withheld}: they're units received, which pay a fee of the exchange with {_describe(exchange.sale)}, with no "
+            "gain or loss. This lot has the units kept, and its fee is the value of the withheld units",
+        )
+    else:
+        lot = _get_lot_of_units_kept(
+            purchase,
+            withheld_units.crypto_fee,
+            withheld_value,
+            ZERO,
+            f"The broker withheld {withheld}: they're units received, which pay a tax withheld, with no gain or loss, and their value isn't a cost "
+            f"of the exchange with {_describe(exchange.sale)}. This lot has the units kept",
+        )
+        LOGGER.info("%s: the broker withheld %s, which is tax withheld, not a cost of the exchange", _describe(purchase), withheld)
     _replace(replacements, purchase, lot)
     _replace(replacements, withheld_units, None)
     return exchange._replace(purchase=lot, fees=tuple(fee for fee in exchange.fees if fee is not withheld_units))
@@ -217,11 +235,11 @@ def _format(amount: RP2Decimal, currency: str) -> str:
     return f"{amount.normalize():f} {currency}"
 
 
-# The lot of the units kept of purchase, whose broker withheld withheld_units of the units received, worth withheld_value, with the given
-# note: the units kept have the rest of the value of the units received (fiat_in_no_fee), and the value of the withheld units is the fee of the
-# lot. The note of the parser about the fee-only out-transaction is removed, with it. Example: 1 B2 received worth $300, of which 0.1 B2
-# withheld, worth $30: a lot of 0.9 B2 worth $270, with a fee of $30.
-def _get_lot_of_units_kept(purchase: InTransaction, withheld_units: RP2Decimal, withheld_value: RP2Decimal, note: str) -> InTransaction:
+# The lot of the units kept of purchase, whose broker withheld withheld_units of the units received, worth withheld_value, with the given fee
+# and note: the units kept have the rest of the value of the units received (fiat_in_no_fee). The note of the parser about the fee-only
+# out-transaction is removed, with it. Example: 1 B2 received worth $300, of which 0.1 B2 withheld, worth $30: a lot of 0.9 B2 worth $270,
+# with a fee of $30 if the withheld units pay a fee of the exchange, or without fee if they pay a tax.
+def _get_lot_of_units_kept(purchase: InTransaction, withheld_units: RP2Decimal, withheld_value: RP2Decimal, fee: RP2Decimal, note: str) -> InTransaction:
     return InTransaction(
         configuration=purchase.configuration,
         timestamp=f"{purchase.timestamp}",
@@ -232,7 +250,7 @@ def _get_lot_of_units_kept(purchase: InTransaction, withheld_units: RP2Decimal, 
         spot_price=purchase.spot_price,
         crypto_in=purchase.crypto_in - withheld_units,
         fiat_in_no_fee=purchase.fiat_in_no_fee - withheld_value,
-        fiat_fee=withheld_value,
+        fiat_fee=fee,
         row=purchase.row,
         unique_id=purchase.unique_id,
         notes=_add_note(_remove_note(purchase.notes, get_crypto_fee_note(withheld_units, purchase.asset)), note),

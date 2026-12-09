@@ -61,6 +61,11 @@ class WithholdingTreatment(Enum):
     # units kept. Example: 1 BTC worth $300 received, of which the broker withheld 0.1 BTC as a service fee: a lot of 0.9 BTC worth $270,
     # with a fee of $30 (with DISPOSITION, the lot has a cost basis of $270, and the amount realized of the sale is $30 lower).
     WITHHELD_FEE = "withheld_fee"
+    # The withheld units are units received in the exchange, which pay a tax that the broker withheld (e.g. backup withholding): they have no
+    # gain or loss, and their value isn't a cost of the exchange, so the sale doesn't change. The purchase becomes a lot of the units kept,
+    # with their value as cost basis, and RP2 logs the tax withheld. Example: 1 BTC worth $300 received, of which the broker withheld 0.1 BTC
+    # as backup withholding: a lot of 0.9 BTC with a cost basis of $270, and $30 of tax withheld.
+    WITHHELD_TAX = "withheld_tax"
 
 
 class AbstractCountry:

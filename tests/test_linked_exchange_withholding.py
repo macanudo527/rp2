@@ -13,11 +13,12 @@
 # limitations under the License.
 
 # R07 of the second review of eprbell/rp2#155, withheld units: the withholding field of a linked purchase says that the broker withheld its
-# crypto_fee units from the units received, and why (see linked_exchange.py and WithholdingTreatment). In the US, from 2025, units withheld as a
-# service fee are units received, with no gain or loss, and their value is a cost of the exchange: the purchase becomes a lot of the units
-# kept. Before 2025, and in other countries, RP2 warns and keeps the treatment without the withholding: a crypto fee paid with units held
-# before. The example: on 2025-03-01 at 10:00 UTC, 30 B1 (bought for $10 each) exchanged on Coinbase for 1 B2 worth $300, of which the broker
-# withheld 0.1 B2, worth $30, as a service fee. The input has an older B2, bought for $200.
+# crypto_fee units from the units received, and why (see linked_exchange.py and WithholdingTreatment). In the US, from 2025, withheld units are
+# units received, with no gain or loss, and the purchase becomes a lot of the units kept. The value of units withheld as a service fee is a
+# cost of the exchange; the value of units withheld for backup withholding is tax withheld, not a cost. Before 2025, and in other countries,
+# RP2 warns and keeps the treatment without the withholding: a crypto fee paid with units held before. The example: on 2025-03-01 at 10:00
+# UTC, 30 B1 (bought for $10 each) exchanged on Coinbase for 1 B2 worth $300, of which the broker withheld 0.1 B2, worth $30, as a service
+# fee. The input has an older B2, bought for $200.
 
 import unittest
 from datetime import date
@@ -109,12 +110,16 @@ class TestLinkedExchangeWithholding(unittest.TestCase):
         self.assertEqual(run_result.returncode, 0, msg=run_result.output)
         return run_result
 
-    # The US chooses the treatment by the tax date of the exchange and the purpose of the withholding: units withheld as a service fee from
-    # January 1st, 2025. Other countries keep the treatment without the withholding.
+    # The US chooses the treatment by the tax date of the exchange and the purpose of the withholding, from January 1st, 2025: units withheld
+    # as a service fee pay a fee, and units withheld for backup withholding pay a tax. Other countries keep the treatment without the
+    # withholding.
     def test_country_choice(self) -> None:
         self.assertEqual(US().get_withholding_treatment(date(2024, 12, 31), WithholdingPurpose.SERVICE_FEE), WithholdingTreatment.CRYPTO_FEE)
         self.assertEqual(US().get_withholding_treatment(date(2025, 1, 1), WithholdingPurpose.SERVICE_FEE), WithholdingTreatment.WITHHELD_FEE)
-        self.assertEqual(JP().get_withholding_treatment(date(2025, 1, 1), WithholdingPurpose.SERVICE_FEE), WithholdingTreatment.CRYPTO_FEE)
+        self.assertEqual(US().get_withholding_treatment(date(2024, 12, 31), WithholdingPurpose.BACKUP_WITHHOLDING), WithholdingTreatment.CRYPTO_FEE)
+        self.assertEqual(US().get_withholding_treatment(date(2025, 1, 1), WithholdingPurpose.BACKUP_WITHHOLDING), WithholdingTreatment.WITHHELD_TAX)
+        for purpose in WithholdingPurpose:
+            self.assertEqual(JP().get_withholding_treatment(date(2025, 1, 1), purpose), WithholdingTreatment.CRYPTO_FEE)
 
     # In the US in 2025, the 0.1 B2 withheld as a service fee are units received: no disposal of the older B2 (which keeps its 1 B2 and its
     # $200), no gain or loss, and their value ($30) is a cost of the exchange, with the 2 B3 paid as a fee: the B1 sold have an amount
@@ -147,24 +152,73 @@ class TestLinkedExchangeWithholding(unittest.TestCase):
         self.assertIn("reduce its amount realized by 32 USD: 30 USD of fees of the purchase, 2 USD of 2 B3 paid as a fee", sales[0][15])
         self.assertNotIn("WARNING", run_result.output)
 
+    # Units withheld for backup withholding pay a tax, not a cost: in the US in 2025, an exchange whose 0.1 B2 are withheld for backup
+    # withholding (on 2025-03-02) has a sale with an amount realized of $300, while one whose 0.1 B2 are withheld as a service fee (on
+    # 2025-03-01) has one of $270. Both purchases become lots of 0.9 B2 with a cost basis of $270, the withheld units have no gain or loss,
+    # and RP2 logs the tax withheld.
+    def test_backup_withholding(self) -> None:
+        second_time: str = "2025-03-02T10:00:00Z"
+        rows: Dict[str, AssetRows] = {
+            "B1": AssetRows(
+                [buy("2024-06-01T10:00:00Z", "B1", 60.0, 10.0, "p1")], [sell(_TIME, "B1", 30.0, 10.0, "s1"), sell(second_time, "B1", 30.0, 10.0, "s3")]
+            ),
+            "B2": AssetRows(
+                [
+                    _B2_PURCHASE,
+                    buy(_TIME, "B2", 1.0, 300.0, "b2", crypto_fee=0.1, out_asset="B1", out_unique_id="s1", withholding="service_fee"),
+                    buy(second_time, "B2", 1.0, 300.0, "b4", crypto_fee=0.1, out_asset="B1", out_unique_id="s3", withholding="backup_withholding"),
+                ],
+                [],
+            ),
+        }
+        run_result: RP2Run = self._run("backup_withholding", rows)
+        want_disposals: Dict[str, List[List[str]]] = {
+            "Capital Gains": [
+                ["30.0", "B1", "06/01/2024", "03/01/2025", "270.0", "300.0", "-30.0"],
+                ["30.0", "B1", "06/01/2024", "03/02/2025", "300.0", "300.0", "0"],
+            ],
+            "Investment Expenses": [],
+        }
+        self.assertEqual(get_disposals(run_result), want_disposals)
+        lots: List[List[str]] = get_full_report_rows(run_result, "B2", "BUY", "b4")
+        self.assertEqual(len(lots), 1)
+        want_lot_cells: List[str] = ["0.9", "2.8", "0", "270.0", "270.0"]
+        self.assertEqual(lots[0][7:12], want_lot_cells)
+        self.assertEqual(
+            lots[0][15],
+            "The broker withheld 0.1 B2 (30 USD) of the 1 B2 received (backup_withholding): they're units received, which pay a tax withheld, with "
+            "no gain or loss, and their value isn't a cost of the exchange with row 8 of the B1 sheet (unique id s3). This lot has the units kept",
+        )
+        no_notes: List[str] = []
+        self.assertEqual(get_full_report_rows(run_result, "B1", "SELL", "s3")[0][15:], no_notes)
+        self.assertIn(
+            "INFO: row 5 of the B2 sheet (unique id b4): the broker withheld 0.1 B2 (30 USD) of the 1 B2 received (backup_withholding), which is "
+            "tax withheld, not a cost of the exchange",
+            run_result.output,
+        )
+        self.assertEqual(run_result.output.count("which is tax withheld"), 1)
+        self.assertNotIn("WARNING", run_result.output)
+
     # Without a treatment of withheld units, RP2 warns, naming the row, and keeps the treatment without the withholding: before 2025 in the
-    # US, the 0.1 B2 are a fee paid with the oldest B2 (FIFO), with $20 of cost basis and a gain of $10, as with an unlinked crypto fee; the
-    # same with the generic country in 2025.
+    # US, the 0.1 B2 are a fee paid with the oldest B2 (FIFO), with $20 of cost basis and a gain of $10, as with an unlinked crypto fee, for
+    # either purpose; the same with the generic country in 2025.
     def test_withholding_without_treatment(self) -> None:
         timestamp: str = "2024-09-01T10:00:00Z"
-        disposals: List[Dict[str, List[List[str]]]] = []
-        for linked in (True, False):
-            run_result: RP2Run = self._run(f"us_2024_{linked}", _exchange(timestamp, linked=linked))
-            disposals.append(get_disposals(run_result))
-            warning: str = (
-                "WARNING: row 4 of the B2 sheet (unique id b2) has withholding service_fee, but RP2 has no treatment of withheld units for the "
-                "country (US) on 2024-09-01: its crypto_fee (0.1 B2) is a fee paid with units held before, with its gain or loss, as without the "
-                "withholding"
-            )
-            self.assertEqual(warning in run_result.output, linked, msg=run_result.output)
-        self.assertEqual(disposals[0], disposals[1])
-        want_fees: List[List[str]] = [["0.1", "B2", "06/01/2024", "09/01/2024", "30.0", "20.0", "10.0"]]
-        self.assertEqual(disposals[0]["Investment Expenses"], want_fees)
+        for purpose in ("service_fee", "backup_withholding"):
+            with self.subTest(purpose=purpose):
+                disposals: List[Dict[str, List[List[str]]]] = []
+                for linked in (True, False):
+                    run_result: RP2Run = self._run(f"us_2024_{purpose}_{linked}", _exchange(timestamp, withholding=purpose, linked=linked))
+                    disposals.append(get_disposals(run_result))
+                    warning: str = (
+                        f"WARNING: row 4 of the B2 sheet (unique id b2) has withholding {purpose}, but RP2 has no treatment of withheld units for "
+                        "the country (US) on 2024-09-01: its crypto_fee (0.1 B2) is a fee paid with units held before, with its gain or loss, as "
+                        "without the withholding"
+                    )
+                    self.assertEqual(warning in run_result.output, linked, msg=run_result.output)
+                self.assertEqual(disposals[0], disposals[1])
+                want_fees: List[List[str]] = [["0.1", "B2", "06/01/2024", "09/01/2024", "30.0", "20.0", "10.0"]]
+                self.assertEqual(disposals[0]["Investment Expenses"], want_fees)
 
         reports: List[List[List[str]]] = []
         for linked in (True, False):

@@ -139,14 +139,17 @@ class US(AbstractCountry):
         return ExchangeCostTreatment.DISPOSITION if tax_date >= _EXCHANGE_COST_RULES_START else ExchangeCostTreatment.ACQUISITION
 
     # From January 1st, 2025 (Treas. Reg. §1.1012-1(j)(6)), the units of a digital asset that a broker withholds from the units received in
-    # an exchange, to pay for its services, are the units disposed of (§1.1012-1(j)(3)(iii); answer A91 of the IRS digital asset FAQ, see
-    # docs/supported_countries.md), with no gain or loss (A98), and their value is a digital asset transaction cost of the exchange, which goes
-    # to the disposition of the digital assets given (§1.1012-1(h)(2)(ii)(C); A99). Before 2025, RP2 keeps the treatment of RP2 1.7.2. The
-    # date is the tax date of the exchange (in the tax time zone).
+    # an exchange, for backup withholding (section 3406) or to pay for its services, are deemed identified as the units disposed of
+    # (§1.1012-1(j)(3)(iii); answer A91 of the IRS digital asset FAQ, see docs/supported_countries.md): units received, disposed of at their
+    # value, with no gain or loss (A98, and §1.1001-7(b)(5)(v), Example 5, for a service fee). Then:
+    # - the value of units withheld to pay for the services of the broker is a digital asset transaction cost, which goes exclusively to the
+    #   disposition of the digital assets given (§1.1012-1(h)(2)(ii)(C); A99);
+    # - units withheld for backup withholding pay a tax withheld, which isn't a transaction cost, so the disposition doesn't change.
+    # Before 2025, RP2 keeps the treatment of RP2 1.7.2. The date is the tax date of the exchange (in the tax time zone).
     def get_withholding_treatment(self, tax_date: date, purpose: WithholdingPurpose) -> WithholdingTreatment:
-        if purpose == WithholdingPurpose.SERVICE_FEE and tax_date >= _EXCHANGE_COST_RULES_START:
-            return WithholdingTreatment.WITHHELD_FEE
-        return WithholdingTreatment.CRYPTO_FEE
+        if tax_date < _EXCHANGE_COST_RULES_START:
+            return WithholdingTreatment.CRYPTO_FEE
+        return WithholdingTreatment.WITHHELD_FEE if purpose == WithholdingPurpose.SERVICE_FEE else WithholdingTreatment.WITHHELD_TAX
 
     # Without the timezone field of the country.us section, the date of each transaction is the date of its timestamp, in the time zone of
     # the timestamp, which can differ from the taxpayer's date: e.g. 2024-01-01T03:00:00Z is on January 1st, 2024, but on December 31st, 2023
