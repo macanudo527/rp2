@@ -169,6 +169,18 @@ _ASSET_2_ROWS: Dict[str, List[List[Union[str, float]]]] = {
 
 
 # The functions that put text and sheet names in formulas.
+# The cells of a column in the given rows (1-based), as a list of references and ranges of consecutive rows: e.g. column H and rows 5, 7
+# and 8 give H5;H7:H8.
+def _get_cells(column: str, rows: List[int]) -> str:
+    groups: List[List[int]] = []
+    for row in rows:
+        if groups and groups[-1][-1] == row - 1:
+            groups[-1].append(row)
+        else:
+            groups.append([row])
+    return ";".join(f"{column}{group[0]}" if len(group) == 1 else f"{column}{group[0]}:{column}{group[-1]}" for group in groups)
+
+
 class TestFormulaText(unittest.TestCase):
     def test_formula_string(self) -> None:
         cases: Dict[str, str] = {"plain": '"plain"', 'buy"id;1': '"buy""id;1"', '""': '""""""', "": '""', "=1+1": '"=1+1"'}
@@ -287,10 +299,11 @@ class TestReportInputText(unittest.TestCase):
                 no_texts: Set[str] = set()
                 self.assertEqual(want_texts - texts, no_texts)
 
-    # The holder totals of the Open Positions reports compare the holders as they are: each total sums the rows whose holder is the one in its
-    # own row, so no holder name is in a formula. With SUMIF the name was a criterion: in LibreOffice 24.2 the cost basis total of Bob* also
-    # counted Bobby's rows ($185 instead of $75), the one of >0 was $0 instead of $100 ("greater than 0") and the one of A"B was an error
-    # (Err:508).
+    # The holder totals of the Open Positions reports sum the rows of their holder, which the formula lists: the holders are compared by RP2,
+    # as they are, so no holder name is in a formula. With SUMIF the name was a criterion: in LibreOffice 24.2 the cost basis total of Bob*
+    # also counted Bobby's rows ($185 instead of $75), the one of >0 was $0 instead of $100 ("greater than 0") and the one of A"B was an error
+    # (Err:508). With SUMPRODUCT((B$4:B$9=B10)*H$4:H$9) every row was multiplied, so the asset of another holder without a price made every
+    # total an error (C01).
     def test_holder_totals(self) -> None:
         holders: List[str] = sorted(['A"B', ">0", "Bob*", "Bobby"])
         for report in ("us_fifo_open_positions.ods", "jp_fifo_open_positions.ods", "ie_fifo_open_positions.ods"):
@@ -301,12 +314,12 @@ class TestReportInputText(unittest.TestCase):
                     total_holders: List[str] = sorted(address_2_cell[f"B{row}"].text for row in total_rows)
                     self.assertEqual(total_holders, holders)
                     # The data rows start after the 3 header rows and end before the total rows.
-                    last_data_row: int = total_rows[0] - 1
+                    data_rows: List[int] = list(range(4, total_rows[0]))
                     for row in total_rows:
+                        holder_rows: List[int] = [data_row for data_row in data_rows if address_2_cell[f"B{data_row}"].text == address_2_cell[f"B{row}"].text]
+                        self.assertTrue(holder_rows)
                         for column in columns:
-                            self.assertEqual(
-                                address_2_cell[f"{column}{row}"].formula, f"=SUMPRODUCT((B$4:B${last_data_row}=B{row})*{column}$4:{column}${last_data_row})"
-                            )
+                            self.assertEqual(address_2_cell[f"{column}{row}"].formula, f"=SUM({_get_cells(column, holder_rows)})")
                     holder_formulas: List[str] = [
                         f"{address}: {cell.formula}"
                         for address, cell in address_2_cell.items()

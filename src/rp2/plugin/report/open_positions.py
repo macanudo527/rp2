@@ -41,6 +41,28 @@ _INPUT_VALUE_STRING: str = "Enter asset value"
 _REPORT_INPUT_VALUE_STRING: str = "See Input tab"
 
 
+# The largest number of arguments of a spreadsheet function (LibreOffice and Excel).
+_MAX_FUNCTION_ARGUMENTS: int = 255
+
+
+# The sum of a column over the given rows (0-based), as a formula expression: consecutive rows become one range, and a list longer than a
+# function accepts is split into sums of sums. Example: column H and rows 4, 6 and 7 (0-based) give SUM(H5;H7:H8); no rows give 0.
+def _get_sum(column: str, rows: List[int]) -> str:
+    # The groups of consecutive rows, as their first and last row (0-based).
+    groups: List[List[int]] = []
+    for row in sorted(set(rows)):
+        if groups and groups[-1][1] == row - 1:
+            groups[-1][1] = row
+        else:
+            groups.append([row, row])
+    if not groups:
+        return "0"
+    arguments: List[str] = [f"{column}{first + 1}" if first == last else f"{column}{first + 1}:{column}{last + 1}" for first, last in groups]
+    while len(arguments) > _MAX_FUNCTION_ARGUMENTS:
+        arguments = [f"SUM({';'.join(arguments[index : index + _MAX_FUNCTION_ARGUMENTS])})" for index in range(0, len(arguments), _MAX_FUNCTION_ARGUMENTS)]
+    return f"SUM({';'.join(arguments)})"
+
+
 class Generator(AbstractODSGenerator):
     OUTPUT_FILE: str = "open_positions.ods"
     HEADER_ROWS = 3
@@ -220,6 +242,9 @@ class Generator(AbstractODSGenerator):
         self._fill_header(_("Asset Price Lookup Table"), self.__input_header_names_row_1, self.__input_header_names_row_2, input_sheet, 0, 0, apply_style=False)
 
         row_indexes: Dict[str, int] = {sheet_name: self.HEADER_ROWS for sheet_name in _TEMPLATE_SHEETS}
+        # The data rows (0-based) of each holder in the Asset and Asset - Exchange sheets: their total rows sum these rows only (see
+        # _get_holder_total_formula()).
+        sheet_2_holder_2_rows: Dict[str, Dict[str, List[int]]] = {_ASSET: {}, _ASSET_EXCHANGE: {}}
 
         # First loop - primary data collection
         #  - total_cost_basis: total cost basis for all transactions and all assets
@@ -336,6 +361,7 @@ class Generator(AbstractODSGenerator):
                 self._fill_cell(
                     asset_sheet, asset_row_index, 9, Formula(f"=(H{asset_row_index+1}-E{asset_row_index+1})/E{asset_row_index+1}"), data_style="percent"
                 )
+                sheet_2_holder_2_rows[_ASSET].setdefault(holder, []).append(asset_row_index)
                 row_indexes[_ASSET] = asset_row_index + 1
 
             # Generate the Asset/Exchange table which will calc vals that will feed the asset table.
@@ -387,6 +413,7 @@ class Generator(AbstractODSGenerator):
                         Formula(f"=(I{asset_exchange_row_index+1}-F{asset_exchange_row_index+1})/F{asset_exchange_row_index+1}"),
                         data_style="percent",
                     )
+                    sheet_2_holder_2_rows[_ASSET_EXCHANGE].setdefault(holder, []).append(asset_exchange_row_index)
                     row_indexes[_ASSET_EXCHANGE] = asset_exchange_row_index + 1
 
         # There are several portfolio-wide fields in the output that are dependent on values the user enters into the Input tab for
@@ -416,7 +443,6 @@ class Generator(AbstractODSGenerator):
             for holder in holders:
                 asset_sheet.append_rows(1)
                 asset_row_index = row_indexes[_ASSET]
-                last_data_index = last_data_row_indexes[_ASSET]
                 self._fill_cell(asset_sheet, asset_row_index, 0, _("Total"), visual_style="bold_border")
                 self._fill_cell(asset_sheet, asset_row_index, 1, holder, visual_style="bold_border")
                 self._fill_cell(asset_sheet, asset_row_index, 2, "", visual_style="bold_border")
@@ -425,7 +451,7 @@ class Generator(AbstractODSGenerator):
                     asset_sheet,
                     asset_row_index,
                     4,
-                    self._get_holder_total_formula("E", last_data_index, asset_row_index),
+                    self._get_holder_total_formula("E", sheet_2_holder_2_rows[_ASSET].get(holder, [])),
                     visual_style="bold_border",
                     data_style="fiat",
                 )
@@ -435,7 +461,7 @@ class Generator(AbstractODSGenerator):
                     asset_sheet,
                     asset_row_index,
                     7,
-                    self._get_holder_total_formula("H", last_data_index, asset_row_index),
+                    self._get_holder_total_formula("H", sheet_2_holder_2_rows[_ASSET].get(holder, [])),
                     visual_style="bold_border",
                     data_style="fiat",
                 )
@@ -443,7 +469,7 @@ class Generator(AbstractODSGenerator):
                     asset_sheet,
                     asset_row_index,
                     8,
-                    self._get_holder_total_formula("I", last_data_index, asset_row_index),
+                    self._get_holder_total_formula("I", sheet_2_holder_2_rows[_ASSET].get(holder, [])),
                     visual_style="bold_border",
                     data_style="fiat",
                 )
@@ -494,7 +520,6 @@ class Generator(AbstractODSGenerator):
             for holder in holders:
                 asset_exchange_sheet.append_rows(1)
                 asset_exchange_row_index = row_indexes[_ASSET_EXCHANGE]
-                last_data_index = last_data_row_indexes[_ASSET_EXCHANGE]
                 self._fill_cell(asset_exchange_sheet, asset_exchange_row_index, 0, _("Total"), visual_style="bold_border")
                 self._fill_cell(asset_exchange_sheet, asset_exchange_row_index, 1, holder, visual_style="bold_border")
                 self._fill_cell(asset_exchange_sheet, asset_exchange_row_index, 2, "", visual_style="bold_border")
@@ -504,7 +529,7 @@ class Generator(AbstractODSGenerator):
                     asset_exchange_sheet,
                     asset_exchange_row_index,
                     5,
-                    self._get_holder_total_formula("F", last_data_index, asset_exchange_row_index),
+                    self._get_holder_total_formula("F", sheet_2_holder_2_rows[_ASSET_EXCHANGE].get(holder, [])),
                     visual_style="bold_border",
                     data_style="fiat",
                 )
@@ -514,7 +539,7 @@ class Generator(AbstractODSGenerator):
                     asset_exchange_sheet,
                     asset_exchange_row_index,
                     8,
-                    self._get_holder_total_formula("I", last_data_index, asset_exchange_row_index),
+                    self._get_holder_total_formula("I", sheet_2_holder_2_rows[_ASSET_EXCHANGE].get(holder, [])),
                     visual_style="bold_border",
                     data_style="fiat",
                 )
@@ -522,7 +547,7 @@ class Generator(AbstractODSGenerator):
                     asset_exchange_sheet,
                     asset_exchange_row_index,
                     9,
-                    self._get_holder_total_formula("J", last_data_index, asset_exchange_row_index),
+                    self._get_holder_total_formula("J", sheet_2_holder_2_rows[_ASSET_EXCHANGE].get(holder, [])),
                     visual_style="bold_border",
                     data_style="fiat",
                 )
@@ -613,13 +638,15 @@ class Generator(AbstractODSGenerator):
         price_lookup: str = f"VLOOKUP(A{row_index + 1};${_('Input')}.A:B;2;0)"
         return Formula(f'=IF({price_lookup}="{_INPUT_VALUE_STRING}";"{_REPORT_INPUT_VALUE_STRING}";{price_lookup})')
 
-    # The total of a column for the holder of a total row (row_index is 0-based): the sum of the column over the data rows (from the first data
-    # row to last_data_row, 1-based) whose holder (column B) is the holder in column B of the total row. The holders are compared as they are:
-    # with SUMIF the holder name was a criterion, so Bob* also counted Bobby's rows, >0 counted no row (it means "greater than 0") and a quote
-    # (A"B) broke the formula. Example, for column E, data rows 4 to 8 and the total row 9: =SUMPRODUCT((B$4:B$8=B9)*E$4:E$8).
-    def _get_holder_total_formula(self, column: str, last_data_row: int, row_index: int) -> Formula:
-        first_data_row: int = self.HEADER_ROWS + 1
-        return Formula(f"=SUMPRODUCT((B${first_data_row}:B${last_data_row}=B{row_index + 1})*{column}${first_data_row}:{column}${last_data_row})")
+    # The total of a column for a holder: the sum of the column over the data rows of the holder (rows, 0-based), which the formula lists.
+    # Example, for column H and a holder whose data rows are 5, 7 and 8 (1-based): =SUM(H5;H7:H8). The rows of the other holders aren't in
+    # the formula, so a row of another holder whose asset has no price yet (whose value is #VALUE!) doesn't make this total an error, while a
+    # row of the same holder does, as with SUMIF in RP2 1.7.2. With SUMPRODUCT((B$4:B$8=B9)*H$4:H$8) every row was multiplied, so such a row
+    # made the totals of every holder an error. No holder name is in the formula either: with SUMIF the name was a criterion, so Bob* also
+    # counted Bobby's rows, >0 counted no row (it means "greater than 0") and a quote (A"B) broke the formula.
+    @staticmethod
+    def _get_holder_total_formula(column: str, rows: List[int]) -> Formula:
+        return Formula(f"={_get_sum(column, rows)}")
 
     # Per-wallet application: collects balances and actual cost basis by holder and exchange from the lots the wallets hold at to_date
     # (see ComputedData.wallet_lots) and returns the asset's cost basis (it's in asset_cost_bases only if positive, like in universal
