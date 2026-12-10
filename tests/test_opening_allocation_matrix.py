@@ -86,6 +86,7 @@ _SWITCH = datetime(2025, 1, 1, tzinfo=timezone.utc)
 # The sales after the switch (see test_sales_after_the_switch()): on the first anniversary of day 2 of the scenarios.
 _SALE_INSTANT = "2025-01-03T12:00:00+00:00"
 _SALE_DATE = date(2025, 1, 3)
+_SALE_PRICE: RP2Decimal = RP2Decimal("200")
 
 
 # Timestamp of day N of a prototype scenario: January 1st, 2024 plus N days (day 1 is January 2nd).
@@ -128,11 +129,12 @@ class _HeldLot(NamedTuple):
     lot: str
 
 
-# The coins of a lot that a wallet sold after the switch: how many, their cost basis, the acquisition date of the lot and whether the gain
-# or loss is long-term.
+# The coins of a lot that a wallet sold after the switch: how many, their cost basis, the gain (or loss: proceeds minus cost basis), the
+# acquisition date of the lot and whether the gain or loss is long-term.
 class _Disposal(NamedTuple):
     coins: RP2Decimal
     cost_basis: RP2Decimal
+    gain: RP2Decimal
     acquisition_date: str
     is_long_term: bool
 
@@ -490,10 +492,14 @@ class TestOpeningAllocationMatrix(AbstractPerWalletTest):
             assert isinstance(sale, OutTransaction)
             lot = gain_loss.acquired_lot
             key = _HeldLot(Account(sale.exchange, sale.holder), lot.original_lot.unique_id)
-            disposal = disposals.get(key, _Disposal(ZERO, ZERO, str(lot.cost_basis_timestamp.date()), gain_loss.is_long_term_capital_gains()))
+            disposal = disposals.get(key, _Disposal(ZERO, ZERO, ZERO, str(lot.cost_basis_timestamp.date()), gain_loss.is_long_term_capital_gains()))
             # Each piece of a lot is long-term or not, like the first one: they share the acquisition date of the lot.
             self.assertEqual((disposal.acquisition_date, disposal.is_long_term), (str(lot.cost_basis_timestamp.date()), gain_loss.is_long_term_capital_gains()))
-            disposals[key] = disposal._replace(coins=disposal.coins + gain_loss.crypto_amount, cost_basis=disposal.cost_basis + gain_loss.fiat_cost_basis)
+            disposals[key] = disposal._replace(
+                coins=disposal.coins + gain_loss.crypto_amount,
+                cost_basis=disposal.cost_basis + gain_loss.fiat_cost_basis,
+                gain=disposal.gain + gain_loss.fiat_gain,
+            )
         holdings: Dict[_HeldLot, _Held] = {}
         for wallet_lot in computed_data.wallet_lots or []:
             key = _HeldLot(wallet_lot.account, wallet_lot.original_lot.unique_id)
@@ -503,9 +509,10 @@ class TestOpeningAllocationMatrix(AbstractPerWalletTest):
 
     # Each scenario with each method, then sales after the switch: on January 3rd, 2025 every wallet sells all its coins at $200. The sales
     # take exactly the pieces allocated to the wallet (all of them, whatever the order of the method), with the cost basis and the
-    # acquisition date of their lot, which decides the holding period: the sale day is on the one-year boundary of the scenarios. Example:
-    # in "Mixed" with FIFO, Kraken sells 5 coins of lot 1 (bought for $110 on January 2nd, 2024: long-term, sold the day after its
-    # anniversary) and 10 of lot 2 (bought for $120 on January 3rd, 2024: short-term, sold on its anniversary).
+    # acquisition date of their lot, which decides the holding period: the sale day is on the one-year boundary of the scenarios. The gain
+    # of each piece is its proceeds ($200 a coin) minus its cost basis. Example: in "Mixed" with FIFO, Kraken sells 5 coins of lot 1 (bought
+    # for $110 on January 2nd, 2024: a long-term gain of $450, sold the day after its anniversary) and 10 of lot 2 (bought for $120 on January
+    # 3rd, 2024: a short-term gain of $800, sold on its anniversary).
     def test_sales_after_the_switch(self) -> None:
         holding_periods: Set[bool] = set()
         for scenario in _SCENARIOS:
@@ -518,12 +525,14 @@ class TestOpeningAllocationMatrix(AbstractPerWalletTest):
                         wallet_2_coins[wallet] = wallet_2_coins.get(wallet, ZERO) + RP2Decimal(coins)
                         cost, acquisition_date = lot_2_cost_and_date[lot]
                         key = _HeldLot(wallet, lot)
-                        disposal = want_disposals.get(key, _Disposal(ZERO, ZERO, acquisition_date, _is_long_term(acquisition_date)))
+                        disposal = want_disposals.get(key, _Disposal(ZERO, ZERO, ZERO, acquisition_date, _is_long_term(acquisition_date)))
                         want_disposals[key] = disposal._replace(
-                            coins=disposal.coins + RP2Decimal(coins), cost_basis=disposal.cost_basis + cost * RP2Decimal(coins)
+                            coins=disposal.coins + RP2Decimal(coins),
+                            cost_basis=disposal.cost_basis + cost * RP2Decimal(coins),
+                            gain=disposal.gain + (_SALE_PRICE - cost) * RP2Decimal(coins),
                         )
                     sales: List[_Out] = [
-                        _Out(f"s{index}", _SALE_INSTANT, wallet.exchange, "200", f"{coins}", holder=wallet.holder)
+                        _Out(f"s{index}", _SALE_INSTANT, wallet.exchange, str(_SALE_PRICE), f"{coins}", holder=wallet.holder)
                         for index, (wallet, coins) in enumerate(sorted(wallet_2_coins.items()))
                     ]
                     run: _SaleRun = self._sell([*scenario.transactions, *sales], method_name, scenario.wallet_order, [sale.unique_id for sale in sales])
