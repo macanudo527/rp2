@@ -12,14 +12,58 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import errno
 import os
 import shutil
+import sys
+import time
 from datetime import datetime
 from pathlib import Path
 from tempfile import mkdtemp
-from typing import Iterable, List, NamedTuple
+from types import TracebackType
+from typing import Iterable, List, NamedTuple, Optional, Type
 
 from rp2.logger import LOGGER
+from rp2.rp2_error import RP2RuntimeError
+
+# The file of the output directory that a run locks while it moves its reports there (see _OutputDirectoryLock).
+_LOCK_FILE_NAME: str = ".rp2_publish.lock"
+# How long a run waits for another run to finish moving its reports into the same output directory (in seconds), and how often it checks.
+_LOCK_TIMEOUT: float = 60.0
+_LOCK_RETRY_INTERVAL: float = 0.1
+
+# Locks of the operating system on an open file, which exclude every other open file (also in the same process) and which the system releases
+# when the file is closed or the process ends, even if it's killed. _try_lock() locks without waiting: it returns False if another open file
+# holds the lock, and raises OSError if the file system doesn't support locks.
+if sys.platform == "win32":
+    # msvcrt exists only on Windows: pylint can't import it on the other systems.
+    import msvcrt  # pylint: disable=import-error
+
+    def _try_lock(file_descriptor: int) -> bool:
+        try:
+            # The first byte of the file (the file is empty: Windows can lock bytes after its end).
+            msvcrt.locking(file_descriptor, msvcrt.LK_NBLCK, 1)
+        except OSError as exc:
+            if exc.errno in (errno.EACCES, errno.EDEADLOCK):
+                return False
+            raise
+        return True
+
+    def _unlock(file_descriptor: int) -> None:
+        msvcrt.locking(file_descriptor, msvcrt.LK_UNLCK, 1)
+
+else:
+    import fcntl
+
+    def _try_lock(file_descriptor: int) -> bool:
+        try:
+            fcntl.flock(file_descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return False
+        return True
+
+    def _unlock(file_descriptor: int) -> None:
+        fcntl.flock(file_descriptor, fcntl.LOCK_UN)
 
 
 # A file moved by StagedOutput.publish(): undoing it moves the file back.
@@ -37,6 +81,8 @@ class _Move(NamedTuple):
 # written by an earlier run on December 8th, 2026 at 01:02:03, becomes crypto_example_fifo_opening_allocation_2026-12-08_010203.ods, and the
 # file of this run takes its name. If this run doesn't write that file (e.g. its report ends before the switch to per-wallet application),
 # the earlier file is renamed all the same, so that the output directory doesn't mix it with the reports of this run.
+# Runs that use the same output directory move their reports there one at a time (see _OutputDirectoryLock): writing the reports in the
+# staging directories can happen at the same time.
 class StagedOutput:
     def __init__(self, output_dir: Path) -> None:
         self.__output_dir: Path = output_dir
@@ -53,6 +99,8 @@ class StagedOutput:
     # Moves the reports of this run into the output directory, and renames the files of earlier runs that must be kept (kept_file_names, in
     # the output directory). The other reports of earlier runs with the same names are replaced. Every move is undone if one fails (e.g. on
     # Windows, a report of an earlier run that is open in a spreadsheet program can't be replaced): the output directory is then as it was.
+    # The moves, from the choice of the names of the kept files to the undo, happen while this run holds the lock of the output directory,
+    # so they can't mix with those of another run (see _OutputDirectoryLock).
     # Returns the paths of the reports in the output directory.
     def publish(self, kept_file_names: Iterable[str]) -> List[Path]:
         staged_paths: List[Path] = sorted(self.__staging_dir.iterdir())
@@ -60,19 +108,20 @@ class StagedOutput:
         replaced_dir: Path = Path(mkdtemp(prefix=".replaced_", dir=self.__staging_dir))
         moves: List[_Move] = []
         kept_moves: List[_Move] = []
-        try:
-            for name in sorted(set(kept_file_names)):
-                path = self.__output_dir / name
-                if path.exists():
-                    kept_moves.append(self.__move(path, _get_kept_file_path(path), moves))
-            for staged_path in staged_paths:
-                path = self.__output_dir / staged_path.name
-                if path.exists():
-                    self.__move(path, replaced_dir / staged_path.name, moves)
-                self.__move(staged_path, path, moves)
-        except BaseException:
-            self.__undo(moves)
-            raise
+        with _OutputDirectoryLock(self.__output_dir):
+            try:
+                for name in sorted(set(kept_file_names)):
+                    path = self.__output_dir / name
+                    if path.exists():
+                        kept_moves.append(self.__move(path, _get_kept_file_path(path), moves))
+                for staged_path in staged_paths:
+                    path = self.__output_dir / staged_path.name
+                    if path.exists():
+                        self.__move(path, replaced_dir / staged_path.name, moves)
+                    self.__move(staged_path, path, moves)
+            except BaseException:
+                self.__undo(moves)
+                raise
         self.__is_published = True
         for move in kept_moves:
             LOGGER.info("Kept %s, written by an earlier run, as %s", move.source.name, move.destination.resolve())
@@ -108,6 +157,62 @@ class StagedOutput:
             except OSError as exc:
                 self.__has_unrestored_files = True
                 LOGGER.error("Couldn't move %s back to %s: %s", move.destination.resolve(), move.source.resolve(), exc)
+
+
+# The lock of an output directory, which a run holds while it moves its reports there (see StagedOutput.publish()), so that runs that use
+# the same output directory move their reports one at a time. Without it, two runs could choose the same name for the opening allocation report
+# of an earlier run (see _get_kept_file_path()), and the second run would then overwrite it with the report of the first. With it, the
+# second run waits, then sees the files of the first run and chooses another name: e.g. the earlier report, the report of the first run and
+# the report of the second run are all in the output directory.
+# - It's a lock of the operating system on the file .rp2_publish.lock in the output directory, which the system releases when the run ends,
+#   even if it's killed: a run that ends abruptly doesn't block the next ones. The empty file stays in the output directory: removing it
+#   while another run waits to lock it could let a third run lock a new file with the same name at the same time.
+# - A run waits for at most _LOCK_TIMEOUT seconds: then it stops with an error, without moving any file.
+# - If the file system doesn't support locks (e.g. some network drives), the run warns and moves its reports without the lock.
+class _OutputDirectoryLock:
+    def __init__(self, output_dir: Path) -> None:
+        self.__output_dir: Path = output_dir
+        self.__path: Path = output_dir / _LOCK_FILE_NAME
+        self.__file_descriptor: Optional[int] = None
+
+    def __enter__(self) -> "_OutputDirectoryLock":
+        file_descriptor: int = os.open(self.__path, os.O_RDWR | os.O_CREAT, 0o666)
+        deadline: float = time.monotonic() + _LOCK_TIMEOUT
+        is_waiting: bool = False
+        try:
+            while not _try_lock(file_descriptor):
+                if time.monotonic() >= deadline:
+                    raise RP2RuntimeError(
+                        f"Another run of RP2 is still moving its reports into {self.__output_dir.resolve()} after {_LOCK_TIMEOUT:g} seconds: the "
+                        "reports of this run weren't moved there. Run RP2 again when the other run is done"
+                    )
+                if not is_waiting:
+                    LOGGER.info("Waiting for another run of RP2 to finish moving its reports into %s", self.__output_dir.resolve())
+                    is_waiting = True
+                time.sleep(_LOCK_RETRY_INTERVAL)
+        except OSError as exc:
+            os.close(file_descriptor)
+            LOGGER.warning(
+                "Couldn't lock %s (%s): the reports are moved without it, so another run that moves its reports into the same directory at "
+                "the same time could overwrite a kept report",
+                self.__path.resolve(),
+                exc,
+            )
+            return self
+        except BaseException:
+            os.close(file_descriptor)
+            raise
+        self.__file_descriptor = file_descriptor
+        return self
+
+    def __exit__(self, exc_type: Optional[Type[BaseException]], exc_value: Optional[BaseException], traceback: Optional[TracebackType]) -> None:
+        if self.__file_descriptor is None:
+            return
+        try:
+            _unlock(self.__file_descriptor)
+        finally:
+            os.close(self.__file_descriptor)
+            self.__file_descriptor = None
 
 
 # The name of a kept file: its name with the time it was last written (local time, to the second), and a counter if a file with that name

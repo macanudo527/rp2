@@ -133,7 +133,8 @@ class TestTransactionsBeforeTheFirstMethod(unittest.TestCase):
         report_dir = output_dir / Path("reports")
         arguments = ["rp2_us", "-n", *extra_arguments, "-o", str(report_dir), "-p", "t_", str(config_path), str(INPUT_PATH / Path("test_data.ods"))]
         result = run(arguments, check=False, capture_output=True, text=True)
-        reports: List[str] = sorted(os.listdir(report_dir)) if report_dir.exists() else []
+        # The reports, without the lock file of the runs that move their reports into the directory (see StagedOutput).
+        reports: List[str] = sorted(path.name for path in report_dir.glob("*.ods"))
         return result.returncode, result.stdout + result.stderr, reports
 
     def test_sale_before_the_first_method(self) -> None:
@@ -185,7 +186,7 @@ class TestFirstMethodAfterTheSwitch(unittest.TestCase):
             run_result = self._run(name, purchase_timestamp, "2026-02-10T12:00Z", first_year)
             self.assertEqual(run_result.returncode, 0, msg=run_result.output)
             want_files: List[str] = sorted(f"{run_result.prefix}fifo_{report_name}.ods" for report_name in report_names)
-            got_files: List[str] = sorted(path.name for path in run_result.report_dir.iterdir())
+            got_files: List[str] = sorted(path.name for path in run_result.report_dir.glob("*.ods"))
             self.assertEqual(got_files, want_files)
             self.assertEqual(get_disposals(run_result), want)
             run_results.append(run_result)

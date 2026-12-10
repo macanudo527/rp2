@@ -38,13 +38,14 @@ class TestReportGenerators(unittest.TestCase):
         output_dir: Path = ROOT_PATH / Path("output") / Path(self.__module__) / Path(name)
         return run_rp2(output_dir, [_B1_PURCHASE], [], [], command=["rp2_us", "-m", "fifo", "-t", "2025-03-01"], general_fields=general_fields)
 
-    # The reports written by a run, without the prefix and the method (e.g. open_positions).
+    # The reports written by a run, without the prefix and the method (e.g. open_positions). The output directory also has the lock file of
+    # the runs that move their reports there (see StagedOutput), which isn't a report.
     @staticmethod
     def _reports(run_result: RP2Run) -> List[str]:
         if not run_result.report_dir.exists():
             return []
         prefix: str = f"{run_result.prefix}fifo_"
-        return sorted(path.name[len(prefix) : -len(".ods")] for path in run_result.report_dir.iterdir())
+        return sorted(path.name[len(prefix) : -len(".ods")] for path in run_result.report_dir.glob("*.ods"))
 
     # Without the field, the default reports of the country.
     def test_default_reports(self) -> None:

@@ -21,9 +21,11 @@
 # whose reports differ from those of the first). A run with -t 2025-03-01 reaches the switch to per-wallet application and writes the
 # opening allocation report (all the B1 are allocated to Coinbase); a run with -t 2024-12-31 doesn't.
 
+import errno
 import os
 import shutil
 import sys
+import threading
 import unittest
 from contextlib import redirect_stderr
 from datetime import datetime
@@ -39,6 +41,7 @@ from rp2.logger import LOGGER
 from rp2.plugin.country.us import rp2_entry
 from rp2.plugin.report.us.tax_report_us import Generator as TaxReportGenerator
 from rp2.rp2_error import RP2RuntimeError
+from rp2.staged_output import StagedOutput, _get_kept_file_path
 
 _B1_PURCHASE: InputRow = ["2024-06-01T15:00Z", "Coinbase", "Bob", "", "", "Buy", "B1", 1.0, 100.0, "", "", "", "b1", ""]
 _B1_SECOND_PURCHASE: InputRow = ["2024-09-01T15:00Z", "Coinbase", "Bob", "", "", "Buy", "B1", 2.0, 150.0, "", "", "", "b2", ""]
@@ -51,6 +54,8 @@ _TAX_REPORT: str = f"{_PREFIX}fifo_tax_report_us.ods"
 # The time of the opening allocation report of an earlier run (local time): it's kept as r10_fifo_opening_allocation_2026-12-08_010203.ods.
 _EARLIER_RUN_TIME: float = datetime(2026, 12, 8, 1, 2, 3).timestamp()
 _KEPT_ALLOCATION_REPORT: str = f"{_PREFIX}fifo_opening_allocation_2026-12-08_010203.ods"
+# The empty file that lets runs move their reports into the output directory one at a time (see StagedOutput.publish()): it stays there.
+_LOCK_FILE: str = ".rp2_publish.lock"
 # The document class of ezodf, whose save the tests make fail (the ezodf stub of the type checks doesn't have it), and its save.
 _PACKAGED_DOCUMENT: Any = getattr(import_module("ezodf.document"), "PackagedDocument")
 _ORIGINAL_SAVE: Any = _PACKAGED_DOCUMENT.save
@@ -86,9 +91,10 @@ class TestReportRetention(unittest.TestCase):
                 return exc.code if isinstance(exc.code, int) else 1
         return 0
 
-    # The files of the report directory and their contents (a directory, e.g. a staging directory left by a run, has no contents).
+    # The files of the report directory and their contents (a directory, e.g. a staging directory left by a run, has no contents), except
+    # the lock file, which stays there after the first run.
     def _snapshot(self) -> Dict[str, bytes]:
-        return {path.name: path.read_bytes() if path.is_file() else b"" for path in sorted(self._report_dir.iterdir())}
+        return {path.name: path.read_bytes() if path.is_file() else b"" for path in sorted(self._report_dir.iterdir()) if path.name != _LOCK_FILE}
 
     # Moves a file, except the tax report of the earlier run, which can't be moved, like on Windows when it's open in a spreadsheet program.
     def _replace_all_but_the_earlier_tax_report(self, source: Any, destination: Any) -> None:
@@ -103,11 +109,13 @@ class TestReportRetention(unittest.TestCase):
             raise PermissionError(13, "Permission denied (synthetic)")
         self._original_replace(source, destination)
 
-    # The run writes its reports in a staging directory, moves them into the report directory and removes the staging directory.
+    # The run writes its reports in a staging directory, moves them into the report directory and removes the staging directory. The empty
+    # lock file stays.
     def test_reports_of_a_run(self) -> None:
         with self.assertLogs(LOGGER, level="INFO") as logs:
             self.assertEqual(self._run(self._first_input, _REACHES_THE_SWITCH), 0)
         self.assertEqual(list(self._snapshot()), _REPORTS)
+        self.assertEqual((self._report_dir / Path(_LOCK_FILE)).read_bytes(), b"")
         for report in _REPORTS:
             self.assertIn(f"INFO:rp2:Output file: {(self._report_dir / Path(report)).resolve()}", logs.output)
 
@@ -207,6 +215,122 @@ class TestReportRetention(unittest.TestCase):
                     error.getvalue(),
                 )
                 self.assertFalse(self._report_dir.exists())
+
+
+# Runs that use the same output directory move their reports into it one at a time (see StagedOutput.publish()). Otherwise two runs could
+# choose the same name for the opening allocation report of an earlier run, and the second would overwrite it. The schedule: run B chooses
+# the name and pauses before moving any file, then run A starts to move its reports, then run B goes on. Run A must wait for run B, and
+# then keep the report of run B with another name: in the end the output directory has all three opening allocation reports, ORIGINAL (of
+# the earlier run), RUN B and RUN A. Before the fix run A didn't wait: it gave ORIGINAL the name chosen by run B, and run B then moved the
+# report of run A to that name, so ORIGINAL was lost.
+class TestRunsAtTheSameTime(unittest.TestCase):
+    def setUp(self) -> None:
+        self._output_dir: Path = ROOT_PATH / Path("output") / Path(self.__module__) / Path(self._testMethodName)
+        shutil.rmtree(self._output_dir, ignore_errors=True)
+        self._output_dir.mkdir(parents=True)
+        original: Path = self._output_dir / Path(_ALLOCATION_REPORT)
+        original.write_bytes(b"ORIGINAL")
+        os.utime(original, (_EARLIER_RUN_TIME, _EARLIER_RUN_TIME))
+        self._name_chosen: threading.Event = threading.Event()
+        self._resume: threading.Event = threading.Event()
+        self._errors: Dict[str, BaseException] = {}
+
+    # A run that has written its opening allocation report, with the given contents, in its staging directory.
+    def _stage(self, contents: bytes) -> StagedOutput:
+        staged_output: StagedOutput = StagedOutput(self._output_dir)
+        (staged_output.staging_dir / Path(_ALLOCATION_REPORT)).write_bytes(contents)
+        return staged_output
+
+    # The reports in the output directory and their contents.
+    def _reports(self) -> Dict[str, bytes]:
+        return {path.name: path.read_bytes() for path in sorted(self._output_dir.glob("*.ods"))}
+
+    # Chooses the name of a kept report like StagedOutput, then, in the thread named "run B", pauses until the test resumes it.
+    def _choose_name_and_pause(self, path: Path) -> Path:
+        result: Path = _get_kept_file_path(path)
+        if threading.current_thread().name == "run B":
+            self._name_chosen.set()
+            self._resume.wait(timeout=60)
+        return result
+
+    # Starts a thread with the given name that publishes the reports of staged_output. If publishing fails, the error is recorded with the
+    # name of the thread, and the reports are discarded, as RP2 does.
+    def _start_publishing(self, staged_output: StagedOutput, name: str) -> threading.Thread:
+        def publish() -> None:
+            try:
+                staged_output.publish([_ALLOCATION_REPORT])
+            except BaseException as exc:  # pylint: disable=broad-exception-caught
+                self._errors[name] = exc
+                staged_output.discard()
+
+        thread: threading.Thread = threading.Thread(target=publish, name=name, daemon=True)
+        thread.start()
+        return thread
+
+    def test_runs_move_their_reports_one_at_a_time(self) -> None:
+        run_a: StagedOutput = self._stage(b"RUN A")
+        run_b: StagedOutput = self._stage(b"RUN B")
+        with patch("rp2.staged_output._get_kept_file_path", self._choose_name_and_pause):
+            run_b_thread: threading.Thread = self._start_publishing(run_b, "run B")
+            self.assertTrue(self._name_chosen.wait(timeout=60))
+            run_a_thread: threading.Thread = self._start_publishing(run_a, "run A")
+            # While run B is paused, run A waits: after a second it hasn't moved any file.
+            run_a_thread.join(timeout=1)
+            run_a_waited: bool = run_a_thread.is_alive()
+            reports_while_run_b_is_paused: Dict[str, bytes] = self._reports()
+            self._resume.set()
+            run_b_thread.join(timeout=60)
+            run_a_thread.join(timeout=60)
+        no_errors: Dict[str, BaseException] = {}
+        self.assertEqual(self._errors, no_errors)
+        reports: Dict[str, bytes] = self._reports()
+        self.assertEqual(reports.pop(_KEPT_ALLOCATION_REPORT), b"ORIGINAL")
+        self.assertEqual(reports.pop(_ALLOCATION_REPORT), b"RUN A")
+        # The report of run B, kept with the time it was written.
+        want_run_b: List[bytes] = [b"RUN B"]
+        self.assertEqual(list(reports.values()), want_run_b)
+        self.assertTrue(run_a_waited)
+        self.assertEqual(reports_while_run_b_is_paused, {_ALLOCATION_REPORT: b"ORIGINAL"})
+
+    # A run waits for at most a minute (here half a second): if the other run is still moving its reports, it stops with an error without
+    # moving any file, and its reports are discarded.
+    def test_waiting_has_a_limit(self) -> None:
+        run_a: StagedOutput = self._stage(b"RUN A")
+        run_b: StagedOutput = self._stage(b"RUN B")
+        with patch("rp2.staged_output._get_kept_file_path", self._choose_name_and_pause), patch("rp2.staged_output._LOCK_TIMEOUT", 0.5):
+            run_b_thread: threading.Thread = self._start_publishing(run_b, "run B")
+            self.assertTrue(self._name_chosen.wait(timeout=60))
+            run_a_thread: threading.Thread = self._start_publishing(run_a, "run A")
+            run_a_thread.join(timeout=60)
+            reports_after_the_error: Dict[str, bytes] = self._reports()
+            self._resume.set()
+            run_b_thread.join(timeout=60)
+        self.assertEqual(list(self._errors), ["run A"])
+        self.assertIsInstance(self._errors["run A"], RP2RuntimeError)
+        self.assertEqual(
+            str(self._errors["run A"]),
+            f"Another run of RP2 is still moving its reports into {self._output_dir.resolve()} after 0.5 seconds: the reports of this run "
+            "weren't moved there. Run RP2 again when the other run is done",
+        )
+        self.assertEqual(reports_after_the_error, {_ALLOCATION_REPORT: b"ORIGINAL"})
+        self.assertFalse(run_a.staging_dir.exists())
+        # Run B then moved its reports as usual.
+        self.assertEqual(self._reports(), {_KEPT_ALLOCATION_REPORT: b"ORIGINAL", _ALLOCATION_REPORT: b"RUN B"})
+
+    # If the file system of the output directory doesn't support locks (e.g. some network drives), the run moves its reports without the
+    # lock, as before, with a warning.
+    def test_file_system_without_locks(self) -> None:
+        run_a: StagedOutput = self._stage(b"RUN A")
+        with patch("rp2.staged_output._try_lock", side_effect=OSError(errno.ENOLCK, "No locks available (synthetic)")):
+            with self.assertLogs(LOGGER, level="WARNING") as logs:
+                run_a.publish([_ALLOCATION_REPORT])
+        self.assertEqual(self._reports(), {_KEPT_ALLOCATION_REPORT: b"ORIGINAL", _ALLOCATION_REPORT: b"RUN A"})
+        lock_path: Path = (self._output_dir / Path(_LOCK_FILE)).resolve()
+        want_warning: str = (
+            f"WARNING:rp2:Couldn't lock {lock_path} ([Errno {errno.ENOLCK}] No locks available (synthetic)): the reports are moved without it, "
+            "so another run that moves its reports into the same directory at the same time could overwrite a kept report"
+        )
+        self.assertEqual(logs.output, [want_warning])
 
 
 if __name__ == "__main__":
