@@ -22,7 +22,7 @@ from rp2.computed_data import ComputedData
 from rp2.in_transaction import InTransaction
 from rp2.localization import _
 from rp2.logger import create_logger
-from rp2.plugin.report.abstract_ods_generator import AbstractODSGenerator, Formula
+from rp2.plugin.report.abstract_ods_generator import AbstractODSGenerator, Formula, get_sheet_reference
 from rp2.rp2_decimal import ZERO, RP2Decimal
 from rp2.rp2_error import RP2TypeError
 from rp2.wallet_lot import WalletLot
@@ -355,7 +355,7 @@ class Generator(AbstractODSGenerator):
                 self._fill_cell(asset_sheet, asset_row_index, 3, holder_unit_cost_basis, data_style=self._get_unit_data_style(holder_unit_cost_basis))
                 self._fill_cell(asset_sheet, asset_row_index, 4, holder_cost_basis, data_style="fiat")
                 self._fill_cell(asset_sheet, asset_row_index, 5, holder_cost_basis / total_cost_basis, data_style="percent")
-                self._fill_cell(asset_sheet, asset_row_index, 6, self._get_price_formula(asset_row_index), data_style=unit_data_style)
+                self._fill_cell(asset_sheet, asset_row_index, 6, self._get_price_formula(input_row_index), data_style=unit_data_style)
                 self._fill_cell(asset_sheet, asset_row_index, 7, Formula(f"=C{asset_row_index+1}*G{asset_row_index+1}"), data_style="fiat")
                 self._fill_cell(asset_sheet, asset_row_index, 8, Formula(f"=H{asset_row_index+1}-E{asset_row_index+1}"), data_style="fiat")
                 self._fill_cell(
@@ -389,9 +389,7 @@ class Generator(AbstractODSGenerator):
                     )
                     self._fill_cell(asset_exchange_sheet, asset_exchange_row_index, 5, exchange_cost_basis, data_style="fiat")
                     self._fill_cell(asset_exchange_sheet, asset_exchange_row_index, 6, exchange_cost_basis / total_cost_basis, data_style="percent")
-                    self._fill_cell(
-                        asset_exchange_sheet, asset_exchange_row_index, 7, self._get_price_formula(asset_exchange_row_index), data_style=unit_data_style
-                    )
+                    self._fill_cell(asset_exchange_sheet, asset_exchange_row_index, 7, self._get_price_formula(input_row_index), data_style=unit_data_style)
                     self._fill_cell(
                         asset_exchange_sheet,
                         asset_exchange_row_index,
@@ -628,15 +626,16 @@ class Generator(AbstractODSGenerator):
             return "fiat_unit_7"
         return "fiat"
 
-    # The price formula of a row of the Asset and Asset - Exchange sheets (row_index is 0-based): it shows the price that the user enters for
-    # the asset of the row (column A) in the Input sheet, or "See Input tab" while the Input sheet still has the placeholder "Enter asset value".
-    # Both sheets use this function, so they have the same formula. Example, for the first data row (row 4):
-    # =IF(VLOOKUP(A4;$Input.A:B;2;0)="Enter asset value";"See Input tab";VLOOKUP(A4;$Input.A:B;2;0))
-    # The last parenthesis closes the IF: without it (RP2 1.7.2) the formula isn't valid, although LibreOffice adds it when it opens the file.
+    # The price formula of a row of the Asset and Asset - Exchange sheets: it shows the price that the user enters in the Input sheet, in the
+    # row of the asset (input_row_index, 0-based), or "See Input tab" while that row still has the placeholder "Enter asset value". Both sheets
+    # use this function, so they have the same formula. Example, for an asset in row 5 of the Input sheet:
+    # =IF($'Input'.B5="Enter asset value";"See Input tab";$'Input'.B5)
+    # The price cell is referenced directly, not looked up by asset name: VLOOKUP(A4;$Input.A:B;2;0) read the name as a pattern (with the
+    # wildcards that the template enables, and Excel always reads * and ? as wildcards), so e.g. the asset B~1 got the price of B1.
     @staticmethod
-    def _get_price_formula(row_index: int) -> Formula:
-        price_lookup: str = f"VLOOKUP(A{row_index + 1};${_('Input')}.A:B;2;0)"
-        return Formula(f'=IF({price_lookup}="{_INPUT_VALUE_STRING}";"{_REPORT_INPUT_VALUE_STRING}";{price_lookup})')
+    def _get_price_formula(input_row_index: int) -> Formula:
+        price: str = f"${get_sheet_reference(_('Input'))}.B{input_row_index + 1}"
+        return Formula(f'=IF({price}="{_INPUT_VALUE_STRING}";"{_REPORT_INPUT_VALUE_STRING}";{price})')
 
     # The total of a column for a holder: the sum of the column over the data rows of the holder (rows, 0-based), which the formula lists.
     # Example, for column H and a holder whose data rows are 5, 7 and 8 (1-based): =SUM(H5;H7:H8). The rows of the other holders aren't in

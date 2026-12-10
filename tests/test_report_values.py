@@ -125,6 +125,18 @@ class TestOpenPositionsValues(unittest.TestCase):
                 self.assertEqual(totals["Bob"][1:], errors)
                 self.assertEqual(totals[""][1:], errors)
 
+    # Asset names that a lookup reads as patterns: in LibreOffice ~ escapes the next character, and * and ? are wildcards. Each asset gets the
+    # price entered in its own row of the Input sheet. When the price formula looked the asset up by name (VLOOKUP(A4;$Input.A:B;2;0)), B~1
+    # got the price of B1: $30,000 instead of $5 (REP-2).
+    def test_asset_names_with_wildcards(self) -> None:
+        asset_2_price: Dict[str, float] = {"B1": 30000, "B~1": 5, "B*": 7, "B?1": 9, "B'1\"x": 11}
+        values: Dict[str, List[List[str]]] = self._get_values({asset: ([_purchase(asset, "Bob", 1, 1)], []) for asset in asset_2_price}, asset_2_price)
+        for sheet, price_column in (("Asset", 6), ("Asset - Exchange", 7)):
+            with self.subTest(sheet=sheet):
+                # The data rows follow the title and the 2 header rows.
+                prices: Dict[str, Optional[float]] = {row[0]: get_number(row[price_column]) for row in values[sheet][3:] if row and row[0] in asset_2_price}
+                self.assertEqual(prices, asset_2_price)
+
 
 if __name__ == "__main__":
     unittest.main()

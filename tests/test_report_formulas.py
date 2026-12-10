@@ -17,13 +17,15 @@
 # =IF(VLOOKUP(A4;$Input.A:B;2;0)="Enter asset value";"See Input tab";VLOOKUP(A4;$Input.A:B;2;0). LibreOffice adds the missing parenthesis
 # when it opens the file, so the report showed the right values there, but the formula is invalid and other programs don't have to repair it.
 # The golden files had the same formulas, so the tests that compare reports with golden files passed: these tests check the formulas.
+# The price formulas now read the price cell of the asset's row in the Input sheet, e.g. =IF($'Input'.B5="Enter asset value";"See Input
+# tab";$'Input'.B5): looking the asset up by name read the name as a pattern (REP-2, see test_report_values.py).
 
 import os
 import shutil
 import unittest
 from pathlib import Path
 from subprocess import run
-from typing import Dict, List, Optional
+from typing import Dict, List, Optional, Tuple
 
 from abstract_test_ods_output_diff import CONFIG_PATH, GOLDEN_PATH, INPUT_PATH
 from ods_diff import get_formula_problem, get_malformed_formulas, read_sheet_cells
@@ -98,20 +100,20 @@ class TestOpenPositionsPriceFormulas(unittest.TestCase):
     def test_price_formulas(self) -> None:
         for report_name in ("universal_fifo_open_positions.ods", "per_wallet_mixed_open_positions.ods"):
             report_path: Path = self.output_dir / Path(report_name)
-            # The Input sheet: a title, 2 header rows, then each asset with the placeholder of its price.
-            input_prices: Dict[str, str] = {row[0].text: row[1].text for row in (read_sheet_cells(report_path, "Input") or [])[3:] if row[0].text}
+            # The Input sheet: a title, 2 header rows, then each asset with the placeholder of its price, by asset: its row number and price.
+            input_rows: Dict[str, Tuple[int, str]] = {
+                row[0].text: (number, row[1].text) for number, row in enumerate(read_sheet_cells(report_path, "Input") or [], 1) if number > 3 and row[0].text
+            }
             for sheet, price_column in (("Asset", 6), ("Asset - Exchange", 7)):
                 with self.subTest(report=report_name, sheet=sheet):
                     # The data rows start after the 3 header rows and end before the total rows.
                     rows = read_sheet_cells(report_path, sheet) or []
                     data_rows = [(number, row) for number, row in enumerate(rows, 1) if number > 3 and row[0].text not in ("", "Total", "Grand Total")]
                     self.assertTrue(data_rows)
-                    for row_number, row in data_rows:
-                        self.assertEqual(input_prices.get(row[0].text), "Enter asset value")
-                        self.assertEqual(
-                            row[price_column].text,
-                            f'=IF(VLOOKUP(A{row_number};$Input.A:B;2;0)="Enter asset value";"See Input tab";VLOOKUP(A{row_number};$Input.A:B;2;0))',
-                        )
+                    for _, row in data_rows:
+                        input_row, input_price = input_rows[row[0].text]
+                        self.assertEqual(input_price, "Enter asset value")
+                        self.assertEqual(row[price_column].text, f"=IF($'Input'.B{input_row}=\"Enter asset value\";\"See Input tab\";$'Input'.B{input_row})")
             with self.subTest(report=report_name, formulas="all"):
                 no_problems: List[str] = []
                 self.assertEqual(get_malformed_formulas(report_path), no_problems)
