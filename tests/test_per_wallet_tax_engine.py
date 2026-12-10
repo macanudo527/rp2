@@ -44,6 +44,7 @@ from per_wallet_common import (
     _Out,
     _sorted,
 )
+from prezzemolo.avl_tree import AVLTree
 
 from rp2.abstract_accounting_method import AbstractAccountingMethod
 from rp2.abstract_country import AbstractCountry
@@ -417,6 +418,29 @@ class TestPerWalletTaxEngine(AbstractPerWalletTest):
                 ],
                 years_2_methods={1970: AccountingMethodFIFO(), 2026: AccountingMethodHIFO()},
                 want=[_GainLoss("o1", "i1", "1", "100", "300", False), _GainLoss("o2", "i2", "1", "300", "100", True)],
+                same_as_universal=True,
+            ),
+            # Per-wallet application starts in 2025 (the switch), but only 2026 has a method: a year needs one only if something is sold or
+            # moved in it, and nothing is in 2025. Before the fix this stopped with "Internal error: no accounting method assigned for year
+            # 2025", because the switch looked up the method of its first year.
+            _Test(
+                description="Methods start after the switch, without opening inventory: bought and sold in 2026",
+                transactions=[
+                    _In("i1", "2026-01-10T00:00:00+00:00", "Coinbase", "Buy", "100", "1"),
+                    _Out("o1", "2026-02-10T00:00:00+00:00", "Coinbase", "150", "1"),
+                ],
+                years_2_methods={2026: AccountingMethodFIFO()},
+                want=[_GainLoss("o1", "i1", "1", "100", "50", False)],
+                same_as_universal=True,
+            ),
+            _Test(
+                description="Methods start after the switch, with opening inventory: bought in 2024, assigned to Coinbase at the switch, sold in 2026",
+                transactions=[
+                    _In("i1", "2024-01-10T00:00:00+00:00", "Coinbase", "Buy", "100", "1"),
+                    _Out("o1", "2026-02-10T00:00:00+00:00", "Coinbase", "150", "1"),
+                ],
+                years_2_methods={2026: AccountingMethodFIFO()},
+                want=[_GainLoss("o1", "i1", "1", "100", "50", True)],
                 same_as_universal=True,
             ),
             _Test(
@@ -845,6 +869,21 @@ class TestPerWalletTaxEngine(AbstractPerWalletTest):
                 with self.assertRaisesRegex(RP2TypeError, "Parameter 'holdings_date' is not of type date"):
                     analyzer.analyze_and_pair(holdings_date=invalid_date)  # type: ignore
         self.assertEqual(len(analyzer.analyze_and_pair(holdings_date=date(2025, 4, 30)).wallet_lots), 1)
+
+    # TransferAnalyzer gets one accounting method for every year (transfer_semantics) or a method for each year (years_2_accounting_methods,
+    # the map of the accounting engine), not both: one of them would be ignored. The map needs a method only for the years in which something
+    # is sold or moved: here only 2026 has one, and the purchase of 2025 needs none.
+    def test_one_method_or_a_method_for_each_year(self) -> None:
+        configuration = Configuration(_CONFIGURATION_PATH, US())
+        input_data = self._create_input_data(configuration, [_In("i1", "2025-01-02T00:00:00+00:00", "Coinbase", "Buy", "100", "1")])
+        years_2_methods: AVLTree[int, AbstractAccountingMethod] = AVLTree()
+        years_2_methods.insert_node(2026, AccountingMethodFIFO())
+        with self.assertRaisesRegex(RP2TypeError, "Parameters 'transfer_semantics' and 'years_2_accounting_methods' can't both be given"):
+            TransferAnalyzer(configuration, AccountingMethodFIFO(), input_data, years_2_accounting_methods=years_2_methods)
+        with self.assertRaisesRegex(RP2TypeError, "Parameter 'transfer_semantics' is not of type AbstractAccountingMethod: None"):
+            TransferAnalyzer(configuration, None, input_data)
+        analyzer = TransferAnalyzer(configuration, None, input_data, years_2_accounting_methods=years_2_methods)
+        self.assertEqual(len(analyzer.analyze_and_pair().wallet_lots), 1)
 
     # compute_tax_per_wallet() can run more than once on the same input data (e.g. in a program that uses RP2 as a library). Each run creates
     # new lots for the opening allocation and the transfers, with new ids, but the input lots are the same objects: their to_lots (where

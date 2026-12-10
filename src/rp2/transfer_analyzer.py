@@ -75,18 +75,26 @@ class TransferAnalyzer:
     def __init__(
         self,
         configuration: Configuration,
-        transfer_semantics: AbstractAccountingMethod,
+        transfer_semantics: Optional[AbstractAccountingMethod],
         universal_input_data: InputData,
         years_2_accounting_methods: Optional[AVLTree[int, AbstractAccountingMethod]] = None,
     ):
         self.__configuration = Configuration.type_check("configuration", configuration)
-        if not isinstance(transfer_semantics, AbstractAccountingMethod):
-            raise RP2TypeError(f"Parameter 'transfer_semantics' is not of type AbstractAccountingMethod: {transfer_semantics}")
-        # transfer_semantics is the accounting method for every year, unless a per-year map (the same one used by AccountingEngine) is passed:
-        # the tax engine passes the map, so that transfers and disposals use the same method in each year.
+        # The accounting method of each year is either transfer_semantics, the same in every year, or the method of that year in
+        # years_2_accounting_methods (the map of AccountingEngine): the tax engine passes the map, with None as transfer_semantics, so that
+        # transfers and disposals use the same method in each year. Passing both is an error: one of them would be ignored.
+        # With the map, only the years in which something is sold or moved need a method (see _get_accounting_method()): e.g. with only
+        # 2026 = fifo, the purchases of 2024 and 2025 need none.
         if years_2_accounting_methods is None:
+            if not isinstance(transfer_semantics, AbstractAccountingMethod):
+                raise RP2TypeError(f"Parameter 'transfer_semantics' is not of type AbstractAccountingMethod: {transfer_semantics}")
             years_2_accounting_methods = AVLTree()
             years_2_accounting_methods.insert_node(MIN_DATE.year, transfer_semantics)
+        elif transfer_semantics is not None:
+            raise RP2TypeError(
+                "Parameters 'transfer_semantics' and 'years_2_accounting_methods' can't both be given: pass one method for every year or a "
+                "method for each year"
+            )
         # Map each (user-facing) accounting method to the method that orders the lots of a wallet with the rules of the country (see
         # AbstractPerWalletPolicy.get_per_wallet_accounting_method()). Methods are identified by name (e.g. "fifo"): a year that uses the same
         # method as an earlier one gets the same per-wallet method.

@@ -216,7 +216,7 @@ def compute_tax_per_wallet(
             len(allocated_lots),
             len(per_wallet_transactions),
         )
-        per_wallet_result = _compute_per_wallet_tax(configuration, accounting_engine, input_data.asset, start_year, per_wallet_transactions, allocated_lots)
+        per_wallet_result = _compute_per_wallet_tax(configuration, accounting_engine, input_data.asset, per_wallet_transactions, allocated_lots)
 
     taxable_event_set = TransactionSet(configuration, "MIXED", input_data.asset, MIN_DATE, MAX_DATE)
     for transaction in universal_result.taxable_events + per_wallet_result.taxable_events:
@@ -267,23 +267,21 @@ def _compute_universal_tax(configuration: Configuration, accounting_engine: Acco
 
 
 # Per-wallet application of the transactions after the switch, starting from the lots allocated at the switch. Transfers and disposals use
-# the accounting method of their year (the same map used by the accounting engine).
+# the accounting method of their year (the same map used by the accounting engine). A year needs a method only if something is sold or moved
+# in it, and the switch itself needs none: e.g. with only 2026 = fifo and the switch in 2025, a purchase in 2025 (or before) and a sale in 2026
+# work, and a sale in 2025 is rejected before the computation (by rp2_main.py, with its row).
 def _compute_per_wallet_tax(
     configuration: Configuration,
     accounting_engine: AccountingEngine,
     asset: str,
-    start_year: int,
     transactions: List[AbstractTransaction],
     allocated_lots: List[InTransaction],
 ) -> _TaxResult:
     input_data = _create_input_data(configuration, asset, transactions + cast(List[AbstractTransaction], allocated_lots))
-    start_year_accounting_method = accounting_engine.years_2_methods.find_max_value_less_than(start_year)
-    if start_year_accounting_method is None:
-        raise RP2RuntimeError(f"Internal error: no accounting method assigned for year {start_year}")
     transfer_analysis_result = TransferAnalyzer(
         configuration,
-        start_year_accounting_method,
-        input_data,
+        transfer_semantics=None,
+        universal_input_data=input_data,
         years_2_accounting_methods=accounting_engine.years_2_methods,
     ).analyze_and_pair(holdings_date=configuration.to_date)
     LOGGER.info("%s: per-wallet application: found %d wallets", asset, len(transfer_analysis_result.wallet_2_input_data))

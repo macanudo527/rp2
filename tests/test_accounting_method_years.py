@@ -27,6 +27,8 @@ from subprocess import run
 from typing import Dict, List, Optional, Tuple
 
 from abstract_test_ods_output_diff import CONFIG_PATH, GOLDEN_PATH, INPUT_PATH, OutputPlugins
+from input_file_common import US_COUNTRY_SECTION, InputRow, RP2Run, run_rp2
+from linked_exchange_common import get_disposals
 from ods_diff import ods_diff
 from prezzemolo.avl_tree import AVLTree
 
@@ -155,6 +157,62 @@ class TestTransactionsBeforeTheFirstMethod(unittest.TestCase):
         returncode, output, reports = self._run(2020, [])
         self.assertEqual(returncode, 0, msg=output)
         self.assertEqual(len(reports), 3, msg=str(reports))
+
+
+# In the US per-wallet application starts in 2025 (the switch), but the accounting_methods section can start later: only a year in which
+# something is sold or moved needs a method (see TestTransactionsBeforeTheFirstMethod). Before the fix, a configuration with only
+# "2026 = fifo" stopped with "Internal error: no accounting method assigned for year 2025", even when nothing was sold or moved in 2025,
+# because the switch looked up the method of its first year. The example: 1 B1 bought for $100 on Coinbase and sold for $150 on February
+# 10th, 2026. It's bought on January 10th, 2026, or on January 10th, 2024: then it's held at the switch (opening inventory) and assigned
+# to Coinbase there. Either way the sale has a gain of $50, with "2026 = fifo" as with "2025 = fifo".
+class TestFirstMethodAfterTheSwitch(unittest.TestCase):
+    def _run(self, name: str, purchase_timestamp: str, sale_timestamp: str, first_year: int) -> RP2Run:
+        output_dir: Path = ROOT_PATH / Path("output") / Path(self.__module__) / Path(f"{name}_{first_year}")
+        purchase: InputRow = [purchase_timestamp, "Coinbase", "Bob", "", "", "Buy", "B1", 1.0, 100.0, "", "", "", "b1", ""]
+        sale: InputRow = [sale_timestamp, "Coinbase", "Bob", "", "", "Sell", "B1", 1.0, 150.0, 0.0, "", "", "s1", ""]
+        country_section: str = f"{US_COUNTRY_SECTION}\n[accounting_methods]\n{first_year} = fifo\n"
+        return run_rp2(output_dir, [purchase], [sale], [], command=["rp2_us"], country_section=country_section)
+
+    # Runs the example with "2026 = fifo" and with "2025 = fifo": both write the given reports and report the sale with the given acquisition
+    # date. Nothing is sold or moved in 2025, so the method of 2025 changes nothing: the reports of the two runs are the same.
+    def _check_sale(self, name: str, purchase_timestamp: str, acquisition_date: str, report_names: List[str]) -> None:
+        want: Dict[str, List[List[str]]] = {
+            "Capital Gains": [["1.0", "B1", acquisition_date, "02/10/2026", "150.0", "100.0", "50.0"]],
+            "Investment Expenses": [],
+        }
+        run_results: List[RP2Run] = []
+        for first_year in (2026, 2025):
+            run_result = self._run(name, purchase_timestamp, "2026-02-10T12:00Z", first_year)
+            self.assertEqual(run_result.returncode, 0, msg=run_result.output)
+            want_files: List[str] = sorted(f"{run_result.prefix}fifo_{report_name}.ods" for report_name in report_names)
+            got_files: List[str] = sorted(path.name for path in run_result.report_dir.iterdir())
+            self.assertEqual(got_files, want_files)
+            self.assertEqual(get_disposals(run_result), want)
+            run_results.append(run_result)
+        for report_name in report_names:
+            with self.subTest(report=report_name):
+                diff = ods_diff(run_results[0].get_report_path(report_name), run_results[1].get_report_path(report_name), generate_ascii_representation=False)
+                self.assertFalse(diff, msg=diff)
+
+    def test_without_opening_inventory(self) -> None:
+        self._check_sale("without_opening_inventory", "2026-01-10T12:00Z", "01/10/2026", ["open_positions", "rp2_full_report", "tax_report_us"])
+
+    # The unit held at the switch is assigned to Coinbase there, so there is an opening allocation report too.
+    def test_with_opening_inventory(self) -> None:
+        self._check_sale(
+            "with_opening_inventory", "2024-01-10T12:00Z", "01/10/2024", ["open_positions", "opening_allocation", "rp2_full_report", "tax_report_us"]
+        )
+
+    # A sale in 2025 still needs a method for 2025: with only "2026 = fifo" it's reported before any computation, with its row.
+    def test_sale_in_the_switch_year_without_its_method(self) -> None:
+        run_result = self._run("sale_in_2025", "2024-01-10T12:00Z", "2025-06-10T12:00Z", 2026)
+        self.assertNotEqual(run_result.returncode, 0)
+        self.assertIn(
+            "B1: the OutTransaction of 2025-06-10 12:00:00+00:00 (row 7) is in tax year 2025, which has no accounting method: the "
+            "accounting_methods section of the configuration file starts in 2026 (add an entry for 2025 or earlier)",
+            run_result.output,
+        )
+        self.assertNotIn("Internal error", run_result.output)
 
 
 if __name__ == "__main__":
