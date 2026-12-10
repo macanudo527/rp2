@@ -209,6 +209,21 @@ def read_cells(file_path: Path) -> List[ODSCell]:
     return result
 
 
+# Enters prices in the Input sheet of an Open Positions report, like a user: the price cell of each asset of asset_2_price that still has
+# the placeholder (e.g. "Enter asset value") gets the asset's price. Saves the report as saved_path and returns the prices entered, by asset.
+def enter_input_prices(path: Path, saved_path: Path, asset_2_price: Dict[str, float], placeholder: str) -> Dict[str, float]:
+    document: Any = ezodf.opendoc(str(path))
+    input_sheet: Any = document.sheets["Input"]
+    result: Dict[str, float] = {}
+    for row in range(input_sheet.nrows()):
+        asset: Any = input_sheet[row, 0].value
+        if asset in asset_2_price and input_sheet[row, 1].value == placeholder:
+            input_sheet[row, 1].set_value(asset_2_price[asset])
+            result[asset] = asset_2_price[asset]
+    document.saveas(str(saved_path))
+    return result
+
+
 # Writes an RP2 input file: one sheet for each asset, with the given rows (an empty string leaves the cell empty). A sheet keeps its name
 # as it is, also with quotes (e.g. B'1"x): ezodf would replace them with spaces, but LibreOffice, where users write their input, allows them.
 def write_ods_input(file_path: Path, asset_2_rows: Dict[str, List[List[Any]]]) -> None:
