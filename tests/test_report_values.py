@@ -37,6 +37,11 @@ def _purchase(asset: str, holder: str, crypto_in: float, spot_price: float) -> I
     return ["2024-03-01T12:00Z", exchange, holder, "", "", "Buy", asset, crypto_in, spot_price, "", "", "", f"{asset} {holder}", ""]
 
 
+# A sale of crypto_out units of asset at spot_price, on Coinbase for Bob.
+def _sale(asset: str, crypto_out: float, spot_price: float) -> InputRow:
+    return ["2024-06-01T12:00Z", "Coinbase", "Bob", "", "", "Sell", asset, crypto_out, spot_price, 0.0, "", "", f"{asset} sale", ""]
+
+
 class TestOpenPositionsValues(unittest.TestCase):
     def setUp(self) -> None:
         if LIBREOFFICE_SKIP_REASON is not None:
@@ -136,6 +141,21 @@ class TestOpenPositionsValues(unittest.TestCase):
                 # The data rows follow the title and the 2 header rows.
                 prices: Dict[str, Optional[float]] = {row[0]: get_number(row[price_column]) for row in values[sheet][3:] if row and row[0] in asset_2_price}
                 self.assertEqual(prices, asset_2_price)
+
+    # A report without open positions (Bob bought 1 B1 and sold it): its sheets have no data rows and no total rows. Before, each sheet had a
+    # Grand Total row, whose sums covered a reversed range that includes the total row itself (=SUM(E$4:E$3)): LibreOffice showed Err:522
+    # (REP-8). No cell is an error.
+    def test_empty_report(self) -> None:
+        values: Dict[str, List[List[str]]] = self._get_values({"B1": ([_purchase("B1", "Bob", 1, 100)], [_sale("B1", 1, 150)])}, {})
+        for sheet in ("Asset", "Asset - Exchange"):
+            with self.subTest(sheet=sheet):
+                # The title and the 2 header rows, then nothing.
+                rows_after_header: List[List[str]] = [row for row in values[sheet][3:] if any(row)]
+                no_rows: List[List[str]] = []
+                self.assertEqual(rows_after_header, no_rows)
+                errors: List[str] = [cell for row in values[sheet] for cell in row if cell.startswith(("#", "Err:"))]
+                no_errors: List[str] = []
+                self.assertEqual(errors, no_errors)
 
 
 if __name__ == "__main__":

@@ -483,35 +483,39 @@ class Generator(AbstractODSGenerator):
                 self._fill_cell(asset_sheet, asset_row_index, 11, "", visual_style="bold_border")
                 row_indexes[_ASSET] = asset_row_index + 1
 
-        asset_sheet.append_rows(1)
-        asset_row_index = row_indexes[_ASSET]
-        last_data_index = last_data_row_indexes[_ASSET]
-        self._fill_cell(asset_sheet, asset_row_index, 0, _("Grand Total"), visual_style="bold_border")
-        self._fill_cell(asset_sheet, asset_row_index, 1, "", visual_style="bold_border")
-        self._fill_cell(asset_sheet, asset_row_index, 2, "", visual_style="bold_border")
-        self._fill_cell(asset_sheet, asset_row_index, 3, "", visual_style="bold_border")
-        self._fill_cell(
-            asset_sheet, asset_row_index, 4, Formula(f"=SUM(E${self.HEADER_ROWS+1}:E${last_data_index})"), visual_style="bold_border", data_style="fiat"
-        )
-        self._fill_cell(asset_sheet, asset_row_index, 5, "", visual_style="bold_border")
-        self._fill_cell(asset_sheet, asset_row_index, 6, "", visual_style="bold_border")
-        self._fill_cell(
-            asset_sheet, asset_row_index, 7, Formula(f"=SUM(H${self.HEADER_ROWS+1}:H${last_data_index})"), visual_style="bold_border", data_style="fiat"
-        )
-        self._fill_cell(
-            asset_sheet, asset_row_index, 8, Formula(f"=SUM(I${self.HEADER_ROWS+1}:I${last_data_index})"), visual_style="bold_border", data_style="fiat"
-        )
-        self._fill_cell(
-            asset_sheet,
-            asset_row_index,
-            9,
-            Formula(f"=(H{asset_row_index+1}-E{asset_row_index+1})/E{asset_row_index+1}"),
-            visual_style="bold_border",
-            data_style="percent",
-        )
-        self._fill_cell(asset_sheet, asset_row_index, 10, "", visual_style="bold_border")
-        self._fill_cell(asset_sheet, asset_row_index, 11, "", visual_style="bold_border")
-        row_indexes[_ASSET] = asset_row_index + 1
+        # The Grand Total sums the data rows of the sheet: a report without open positions (e.g. after everything was sold) has no data rows,
+        # so it has no Grand Total either. Its range would be reversed and include the total row itself (=SUM(E$4:E$3), Err:522 in LibreOffice),
+        # and its gain/loss % would divide by zero.
+        if last_data_row_indexes[_ASSET] > self.HEADER_ROWS:
+            asset_sheet.append_rows(1)
+            asset_row_index = row_indexes[_ASSET]
+            last_data_index = last_data_row_indexes[_ASSET]
+            self._fill_cell(asset_sheet, asset_row_index, 0, _("Grand Total"), visual_style="bold_border")
+            self._fill_cell(asset_sheet, asset_row_index, 1, "", visual_style="bold_border")
+            self._fill_cell(asset_sheet, asset_row_index, 2, "", visual_style="bold_border")
+            self._fill_cell(asset_sheet, asset_row_index, 3, "", visual_style="bold_border")
+            self._fill_cell(
+                asset_sheet, asset_row_index, 4, Formula(f"=SUM(E${self.HEADER_ROWS+1}:E${last_data_index})"), visual_style="bold_border", data_style="fiat"
+            )
+            self._fill_cell(asset_sheet, asset_row_index, 5, "", visual_style="bold_border")
+            self._fill_cell(asset_sheet, asset_row_index, 6, "", visual_style="bold_border")
+            self._fill_cell(
+                asset_sheet, asset_row_index, 7, Formula(f"=SUM(H${self.HEADER_ROWS+1}:H${last_data_index})"), visual_style="bold_border", data_style="fiat"
+            )
+            self._fill_cell(
+                asset_sheet, asset_row_index, 8, Formula(f"=SUM(I${self.HEADER_ROWS+1}:I${last_data_index})"), visual_style="bold_border", data_style="fiat"
+            )
+            self._fill_cell(
+                asset_sheet,
+                asset_row_index,
+                9,
+                Formula(f"=(H{asset_row_index+1}-E{asset_row_index+1})/E{asset_row_index+1}"),
+                visual_style="bold_border",
+                data_style="percent",
+            )
+            self._fill_cell(asset_sheet, asset_row_index, 10, "", visual_style="bold_border")
+            self._fill_cell(asset_sheet, asset_row_index, 11, "", visual_style="bold_border")
+            row_indexes[_ASSET] = asset_row_index + 1
 
         # Asset - Exchange sheet totals.
         if len(holders) > 1:
@@ -561,51 +565,53 @@ class Generator(AbstractODSGenerator):
                 self._fill_cell(asset_exchange_sheet, asset_exchange_row_index, 12, "", visual_style="bold_border")
                 row_indexes[_ASSET_EXCHANGE] = asset_exchange_row_index + 1
 
-        asset_exchange_sheet.append_rows(1)
-        asset_exchange_row_index = row_indexes[_ASSET_EXCHANGE]
-        last_data_index = last_data_row_indexes[_ASSET_EXCHANGE]
-        self._fill_cell(asset_exchange_sheet, asset_exchange_row_index, 0, _("Grand Total"), visual_style="bold_border")
-        self._fill_cell(asset_exchange_sheet, asset_exchange_row_index, 1, "", visual_style="bold_border")
-        self._fill_cell(asset_exchange_sheet, asset_exchange_row_index, 2, "", visual_style="bold_border")
-        self._fill_cell(asset_exchange_sheet, asset_exchange_row_index, 3, "", visual_style="bold_border")
-        self._fill_cell(asset_exchange_sheet, asset_exchange_row_index, 4, "", visual_style="bold_border")
-        self._fill_cell(
-            asset_exchange_sheet,
-            asset_exchange_row_index,
-            5,
-            Formula(f"=SUM(F${self.HEADER_ROWS+1}:F${last_data_index})"),
-            visual_style="bold_border",
-            data_style="fiat",
-        )
-        self._fill_cell(asset_exchange_sheet, asset_exchange_row_index, 6, "", visual_style="bold_border")
-        self._fill_cell(asset_exchange_sheet, asset_exchange_row_index, 7, "", visual_style="bold_border")
-        self._fill_cell(
-            asset_exchange_sheet,
-            asset_exchange_row_index,
-            8,
-            Formula(f"=SUM(I${self.HEADER_ROWS+1}:I${last_data_index})"),
-            visual_style="bold_border",
-            data_style="fiat",
-        )
-        self._fill_cell(
-            asset_exchange_sheet,
-            asset_exchange_row_index,
-            9,
-            Formula(f"=SUM(J${self.HEADER_ROWS+1}:J${last_data_index})"),
-            visual_style="bold_border",
-            data_style="fiat",
-        )
-        self._fill_cell(
-            asset_exchange_sheet,
-            asset_exchange_row_index,
-            10,
-            Formula(f"=(I{asset_exchange_row_index+1}-F{asset_exchange_row_index+1})/F{asset_exchange_row_index+1}"),
-            visual_style="bold_border",
-            data_style="percent",
-        )
-        self._fill_cell(asset_exchange_sheet, asset_exchange_row_index, 11, "", visual_style="bold_border")
-        self._fill_cell(asset_exchange_sheet, asset_exchange_row_index, 12, "", visual_style="bold_border")
-        row_indexes[_ASSET_EXCHANGE] = asset_exchange_row_index + 1
+        # The Grand Total of the sheet, if it has data rows (see the Asset sheet).
+        if last_data_row_indexes[_ASSET_EXCHANGE] > self.HEADER_ROWS:
+            asset_exchange_sheet.append_rows(1)
+            asset_exchange_row_index = row_indexes[_ASSET_EXCHANGE]
+            last_data_index = last_data_row_indexes[_ASSET_EXCHANGE]
+            self._fill_cell(asset_exchange_sheet, asset_exchange_row_index, 0, _("Grand Total"), visual_style="bold_border")
+            self._fill_cell(asset_exchange_sheet, asset_exchange_row_index, 1, "", visual_style="bold_border")
+            self._fill_cell(asset_exchange_sheet, asset_exchange_row_index, 2, "", visual_style="bold_border")
+            self._fill_cell(asset_exchange_sheet, asset_exchange_row_index, 3, "", visual_style="bold_border")
+            self._fill_cell(asset_exchange_sheet, asset_exchange_row_index, 4, "", visual_style="bold_border")
+            self._fill_cell(
+                asset_exchange_sheet,
+                asset_exchange_row_index,
+                5,
+                Formula(f"=SUM(F${self.HEADER_ROWS+1}:F${last_data_index})"),
+                visual_style="bold_border",
+                data_style="fiat",
+            )
+            self._fill_cell(asset_exchange_sheet, asset_exchange_row_index, 6, "", visual_style="bold_border")
+            self._fill_cell(asset_exchange_sheet, asset_exchange_row_index, 7, "", visual_style="bold_border")
+            self._fill_cell(
+                asset_exchange_sheet,
+                asset_exchange_row_index,
+                8,
+                Formula(f"=SUM(I${self.HEADER_ROWS+1}:I${last_data_index})"),
+                visual_style="bold_border",
+                data_style="fiat",
+            )
+            self._fill_cell(
+                asset_exchange_sheet,
+                asset_exchange_row_index,
+                9,
+                Formula(f"=SUM(J${self.HEADER_ROWS+1}:J${last_data_index})"),
+                visual_style="bold_border",
+                data_style="fiat",
+            )
+            self._fill_cell(
+                asset_exchange_sheet,
+                asset_exchange_row_index,
+                10,
+                Formula(f"=(I{asset_exchange_row_index+1}-F{asset_exchange_row_index+1})/F{asset_exchange_row_index+1}"),
+                visual_style="bold_border",
+                data_style="percent",
+            )
+            self._fill_cell(asset_exchange_sheet, asset_exchange_row_index, 11, "", visual_style="bold_border")
+            self._fill_cell(asset_exchange_sheet, asset_exchange_row_index, 12, "", visual_style="bold_border")
+            row_indexes[_ASSET_EXCHANGE] = asset_exchange_row_index + 1
 
         asset_sheet.name = _("Asset")
         asset_exchange_sheet.name = _("Asset - Exchange")
