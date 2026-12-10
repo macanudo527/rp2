@@ -21,7 +21,7 @@ from rp2.account import Account
 from rp2.accounting_engine import AccountingEngine
 from rp2.accounting_method_loader import load_accounting_method
 from rp2.application_policy import ApplicationMode, ApplicationPolicy
-from rp2.balance import CRYPTO_BALANCE_DECIMAL_MASK, BalanceSet
+from rp2.balance import BalanceSet
 from rp2.computed_data import ComputedData
 from rp2.configuration import MAX_DATE, MIN_DATE, Configuration, Keyword
 from rp2.gain_loss import GainLoss
@@ -325,7 +325,8 @@ def _get_unused_lots(universal_input_data: InputData, gain_loss_list: List[GainL
 
 # At the switch the wallets must hold the units of the unused lots, which are assigned to them (e.g. in the US, Rev. Proc. 2024-28 allocates
 # unused basis to "the same number of remaining digital asset units"): a mismatch means the input is inconsistent. A negative balance is
-# also an error here, even when -n allows negative balances: per-wallet application can't start from a wallet that holds less than nothing.
+# also an error here, even when -n allows negative balances: per-wallet application can't start from a wallet that holds less than nothing
+# (without -n, the balances already stop at the transaction that makes a wallet negative, see BalanceSet).
 # The units are compared with RP2Decimal's precision (13 decimals), the one of the gain/loss computation (see lot_consumption.take_lots())
 # and of the allocation (see UnusedBasisAllocator), which then can fill every wallet with the unused lots and allocate all of them.
 # Amounts with more than 13 decimals (possible only through the Python API: the input parser reads 11) can leave a difference above
@@ -333,7 +334,7 @@ def _get_unused_lots(universal_input_data: InputData, gain_loss_list: List[GainL
 # take each lot whole (they need all of it, at 13 decimals), but the wallet keeps 10 * 0.00000000000004 = 0.0000000000004 coins.
 def _check_balances_match_unused_lots(account_2_balance: Dict[Account, RP2Decimal], unused_lots: List[UnusedLot]) -> None:
     for account, balance in account_2_balance.items():
-        if balance < ZERO and not RP2Decimal.is_equal_within_precision(balance, ZERO, CRYPTO_BALANCE_DECIMAL_MASK):
+        if balance < ZERO:
             raise RP2ValueError(f"Balance of {account.exchange}/{account.holder} is negative ({balance}) at the switch to per-wallet application")
     total_balance = RP2Decimal(sum((balance for balance in account_2_balance.values() if balance > ZERO), ZERO))
     total_unused = RP2Decimal(sum((unused_lot.amount for unused_lot in unused_lots), ZERO))

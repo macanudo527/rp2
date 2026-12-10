@@ -30,6 +30,8 @@ from rp2.out_transaction import OutTransaction
 from rp2.rp2_decimal import ZERO, RP2Decimal
 from rp2.rp2_error import RP2TypeError, RP2ValueError
 
+# The 10-decimal precision that balances used before: RP2 no longer uses it, and keeps it for programs that import it (RP2 1.7.2 had it).
+# Balances now use RP2Decimal's precision (13 decimals), like the lots (see BalanceSet).
 CRYPTO_BALANCE_DECIMAL_MASK: Decimal = Decimal("1." + "0" * 10)
 
 
@@ -124,6 +126,10 @@ class BalanceSet:
             key=_transaction_time_sort_key,
         )
 
+        # A wallet can't send or sell more than it holds (unless -n allows negative balances). The balances are compared with RP2Decimal's
+        # precision (13 decimals), like the lots of the gain/loss computation, in every year: e.g. a wallet that holds 1 coin and sends
+        # 1.00000000004 goes negative, and the transfer is reported here. Before, balances used 10 decimals and accepted such a transfer
+        # before the switch to per-wallet application: then the units of the wallets and of the lots differed at the switch.
         # Balances for bought and earned currency
         for transaction in transactions:
             if transaction.tax_date > to_date:
@@ -143,11 +149,7 @@ class BalanceSet:
                 received_balances[to_account] = received_balances.get(to_account, ZERO) + intra_transaction.crypto_received
                 final_balances[from_account] = final_balances.get(from_account, ZERO) - intra_transaction.crypto_sent
                 final_balances[to_account] = final_balances.get(to_account, ZERO) + intra_transaction.crypto_received
-                if (
-                    not RP2Decimal.is_equal_within_precision(final_balances[from_account], ZERO, CRYPTO_BALANCE_DECIMAL_MASK)
-                    and final_balances[from_account] < ZERO
-                    and not configuration.allow_negative_balances
-                ):
+                if final_balances[from_account] < ZERO and not configuration.allow_negative_balances:
                     raise RP2ValueError(
                         f'{intra_transaction.asset} balance of account "{from_account.exchange}" (holder "{from_account.holder}") went negative '
                         f"({final_balances[from_account]}) on the following transaction: {intra_transaction}"
@@ -162,11 +164,7 @@ class BalanceSet:
                 from_account = Account(out_transaction.exchange, out_transaction.holder)
                 sent_balances[from_account] = sent_balances.get(from_account, ZERO) + out_transaction.crypto_out_with_fee
                 final_balances[from_account] = final_balances.get(from_account, ZERO) - out_transaction.crypto_out_with_fee
-                if (
-                    not RP2Decimal.is_equal_within_precision(final_balances[from_account], ZERO, CRYPTO_BALANCE_DECIMAL_MASK)
-                    and final_balances[from_account] < ZERO
-                    and not configuration.allow_negative_balances
-                ):
+                if final_balances[from_account] < ZERO and not configuration.allow_negative_balances:
                     raise RP2ValueError(
                         f'{out_transaction.asset} balance of account "{from_account.exchange}" (holder "{from_account.holder}") went negative '
                         f"({final_balances[from_account]}) on the following transaction: {out_transaction}"

@@ -18,7 +18,7 @@ from typing import Dict, List, Optional, Set, cast
 
 from rp2.abstract_entry import AbstractEntry
 from rp2.account import Account
-from rp2.balance import CRYPTO_BALANCE_DECIMAL_MASK, BalanceSet
+from rp2.balance import BalanceSet
 from rp2.configuration import MAX_DATE, MIN_DATE, Configuration
 from rp2.entry_types import EntrySetType, TransactionType
 from rp2.gain_loss import GainLoss
@@ -303,7 +303,7 @@ class ComputedData:
     # The wallet lots are what the wallets hold at to_date: for every wallet, their units should add up to its balance at to_date (shown in
     # the Account Balances of the full report). Both take the units of a sale from crypto_out_with_fee (see BalanceSet), so they can differ
     # only by the rounding of the gain/loss computation to RP2Decimal's 13 decimals, with input amounts that have more decimals. A
-    # difference larger than the precision of balances (10 decimals) is logged as a warning, not an error: reports still use the lots, which
+    # difference larger than that precision (the one of balances too) is logged as a warning, not an error: reports still use the lots, which
     # match the gain/loss computation.
     def _check_wallet_lots(self, wallet_lots: List[WalletLot]) -> List[WalletLot]:
         account_2_amount: Dict[Account, RP2Decimal] = {}
@@ -319,7 +319,7 @@ class ComputedData:
         for account in sorted(set(account_2_amount) | set(account_2_balance)):
             amount = account_2_amount.get(account, ZERO)
             balance_amount = account_2_balance.get(account, ZERO)
-            if not RP2Decimal.is_equal_within_precision(amount, balance_amount, CRYPTO_BALANCE_DECIMAL_MASK):
+            if amount != balance_amount:
                 LOGGER.warning(
                     "%s: the lots of %s/%s add up to %s, but its balance is %s: check the input (e.g. amounts with more than 13 decimals). "
                     "Open positions use the lots, which match the gain/loss computation.",
