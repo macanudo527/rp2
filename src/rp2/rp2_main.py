@@ -32,7 +32,7 @@ from rp2.abstract_transaction import AbstractTransaction
 from rp2.accounting_engine import AccountingEngine, get_accounting_method_years
 from rp2.accounting_method_loader import ACCOUNTING_METHOD_PACKAGE, load_accounting_method
 from rp2.application_policy import ApplicationMode
-from rp2.balance import CRYPTO_BALANCE_DECIMAL_MASK, BalanceSet
+from rp2.balance import BalanceSet
 from rp2.computed_data import ComputedData
 from rp2.configuration import MAX_DATE, MIN_DATE, REPORT_GENERATOR_PACKAGE, Configuration
 from rp2.input_data import InputData
@@ -304,7 +304,8 @@ def _describe_report_end(configuration: Configuration, selected_asset: Optional[
 # hold them, while this report uses universal application only: the user is warned. The review of eprbell/rp2#155 (R10) decided to keep
 # this behavior of -a. Example (US): the last transaction of B1 is in June 2024 and B2 has transactions in 2025. rp2_us -a B1 ends in June
 # 2024 and uses universal application, while a report of both assets assigns the units of B1 to the wallets that hold them on January 1st,
-# 2025.
+# 2025. The units are compared with RP2's precision (13 decimals), like in the computation and the allocation at the switch: e.g. 0.00000000001
+# B1 bought for $10 are units still held.
 def _warn_if_report_ends_before_the_switch(configuration: Configuration, country: AbstractCountry, input_data: InputData, report_end_date: date) -> None:
     if configuration.to_date < MAX_DATE:
         return
@@ -316,7 +317,7 @@ def _warn_if_report_ends_before_the_switch(configuration: Configuration, country
     if not switch_years:
         return
     balance = RP2Decimal(sum((balance.final_balance for balance in BalanceSet(configuration, input_data, report_end_date)), ZERO))
-    if balance <= ZERO or RP2Decimal.is_equal_within_precision(balance, ZERO, CRYPTO_BALANCE_DECIMAL_MASK):
+    if balance <= ZERO:
         return
     switch = date(switch_years[0], 1, 1)
     LOGGER.warning(
@@ -337,13 +338,15 @@ def _warn_if_report_ends_before_the_switch(configuration: Configuration, country
 # it still holds units at the end of the report, the year of the end of the report. Example (US): a coin bought in 2024 and never sold or
 # moved, in a report that ends in 2025, needs per-wallet application from 2025, so that its unsold units are allocated to the wallets that
 # hold them at the switch (Rev. Proc. 2024-28), even if it has no transactions in 2025. Its transactions after the end of the report don't
-# matter: a report that ends in 2024 uses universal application only, and doesn't need the per-wallet settings.
+# matter: a report that ends in 2024 uses universal application only, and doesn't need the per-wallet settings. The balance is compared with
+# RP2's precision (13 decimals), like in the allocation at the switch: e.g. 0.00000000001 coins bought for $10 in 2024 are allocated at the
+# switch by a report that ends in 2025, like by one that ends in 2026 (before, the 10 decimals used here counted them as nothing).
 def _get_report_years(configuration: Configuration, input_data: InputData, report_end_date: date) -> Set[int]:
     result = {transaction.tax_year for transaction in _get_transactions(input_data) if transaction.tax_date <= report_end_date}
     # The balance is only needed if the asset has no transactions in the last year of the report (and some before it).
     if result and report_end_date.year not in result:
         balance = RP2Decimal(sum((balance.final_balance for balance in BalanceSet(configuration, input_data, report_end_date)), ZERO))
-        if balance > ZERO and not RP2Decimal.is_equal_within_precision(balance, ZERO, CRYPTO_BALANCE_DECIMAL_MASK):
+        if balance > ZERO:
             result.add(report_end_date.year)
     return result
 
