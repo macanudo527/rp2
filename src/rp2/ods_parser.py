@@ -13,9 +13,10 @@
 # limitations under the License.
 
 import inspect
+import re
 from functools import lru_cache
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional, Pattern, Tuple
 
 import ezodf
 
@@ -32,6 +33,16 @@ from rp2.rp2_error import RP2Error, RP2RuntimeError, RP2ValueError
 from rp2.transaction_set import TransactionSet
 
 _TABLE_END: str = "TABLE END"
+
+# The fields of each table that are numbers in every transaction (the amounts and the price): in the header row their cells are the names of
+# the columns instead (e.g. "Crypto In"), so a number there shows that the row is a transaction (see _get_number_fields()).
+_TABLE_2_NUMBER_FIELDS: Dict[EntrySetType, Tuple[str, ...]] = {
+    EntrySetType.IN: ("crypto_in", "spot_price"),
+    EntrySetType.OUT: ("crypto_out_no_fee", "crypto_fee", "spot_price"),
+    EntrySetType.INTRA: ("crypto_sent", "crypto_received", "spot_price"),
+}
+# Text that reads as a number: e.g. "-1", "0.5", "1E-11".
+_NUMBER_TEXT: Pattern[str] = re.compile(r"\s*[+-]?(\d+(\.\d*)?|\.\d+)([eE][+-]?\d+)?\s*")
 
 
 def open_ods(configuration: Configuration, input_file_path: str) -> Any:
@@ -108,18 +119,11 @@ def parse_ods(configuration: Configuration, asset: str, input_file_handle: Any) 
             # Table end
             current_table_type = None
         elif current_table_type is not None and current_table_row_count == 1:
-            # Header line: make sure it's not transaction data
-            try:
-                _create_transaction(configuration, current_table_type, i + 1, row_values)
-            except Exception:  # pylint: disable=broad-except  # nosec
-                # Couldn't create transaction as expected: this is a table header
-                # TODO: this could still be a transaction but with some bad fields that would  # pylint: disable=fixme
-                # cause an exception. In this case this logic would incorrectly assume it's a
-                # header. Can we do better in this case? Some heuristics testing field by
-                # field might help.
-                pass
-            else:
-                raise RP2ValueError(f"{asset}({i + 1}): Found data with no header")
+            # The header row: the row after the table name (see docs/input_files.md). It's a transaction instead, and the table has no header
+            # row, if it reads as one, or if its amounts or price are numbers (see _get_number_fields()): then RP2 stops, rather than skipping
+            # a transaction. Before, a row there that couldn't be read as a transaction was taken for the header and skipped without a message:
+            # e.g. in a table without a header row, a first transaction of type STAKING with a negative amount, or with a two-digit year.
+            _check_header_row(configuration, asset, current_table_type, i + 1, row_values)
         elif current_table_type is not None and current_table_row_count > 1:
             # Transaction line
             _create_and_process_transaction(configuration, row_values, current_table_type, i + 1, unfiltered_transaction_sets, artificial_transaction_list)
@@ -298,6 +302,59 @@ def _create_transaction(
         argument_pack = _process_constructor_argument_pack(configuration, argument_pack, internal_id, "IntraTransaction")
         transaction = IntraTransaction(**argument_pack)
     return transaction
+
+
+# Checks that the row after the name of a table (row_number, 1-based) is its header row, not a transaction (see parse_ods()). Example of the
+# error, for a table without a header row whose first transaction has a negative amount: "B1(2): Found data with no header: the row after
+# the table name must be the header row, but this row has numbers in crypto_in and spot_price, so it's a transaction: add the header row above
+# it. This row also has an error: ...".
+def _check_header_row(configuration: Configuration, asset: str, table_type: EntrySetType, row_number: int, row_values: List[Any]) -> None:
+    error: Optional[str] = None
+    try:
+        _create_transaction(configuration, table_type, row_number, row_values)
+    except Exception as exc:  # pylint: disable=broad-except
+        error = str(exc)
+    number_fields: List[str] = _get_number_fields(configuration, table_type, row_values)
+    if error is not None and not number_fields:
+        # The cells are names, as in a header row.
+        return
+    message: str = f"{asset}({row_number}): Found data with no header"
+    if number_fields:
+        message += (
+            f": the row after the table name must be the header row, but this row has numbers in {_get_list_text(number_fields)}, so it's a "
+            "transaction: add the header row above it"
+        )
+    if error is not None:
+        message += f". This row also has an error: {error}"
+    raise RP2ValueError(message)
+
+
+# A list of names as text: e.g. "a", "a and b", "a, b and c".
+def _get_list_text(names: List[str]) -> str:
+    return names[0] if len(names) == 1 else f"{', '.join(names[:-1])} and {names[-1]}"
+
+
+# The fields of table_type that are numbers in every transaction (see _TABLE_2_NUMBER_FIELDS) and whose cells in row_values hold a number, or
+# text that reads as a number.
+def _get_number_fields(configuration: Configuration, table_type: EntrySetType, row_values: List[Any]) -> List[str]:
+    get_column_position: Callable[[str], int] = {
+        EntrySetType.IN: configuration.get_in_table_column_position,
+        EntrySetType.OUT: configuration.get_out_table_column_position,
+        EntrySetType.INTRA: configuration.get_intra_table_column_position,
+    }[table_type]
+    result: List[str] = []
+    for field in _TABLE_2_NUMBER_FIELDS[table_type]:
+        try:
+            position: int = get_column_position(field)
+        except RP2ValueError:
+            # The field has no column in the configuration.
+            continue
+        value: Any = row_values[position] if position < len(row_values) else None
+        if isinstance(value, bool):
+            continue
+        if isinstance(value, (int, float)) or (isinstance(value, str) and _NUMBER_TEXT.fullmatch(value)):
+            result.append(field)
+    return result
 
 
 def _get_entry_set_type(cell_value: str) -> Optional[EntrySetType]:

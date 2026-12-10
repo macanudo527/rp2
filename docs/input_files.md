@@ -50,6 +50,8 @@ The input spreadsheet is in .ods format and contains one or more sheets. Each sh
   * the following rows describe one **INTRA**-transaction each
   * the last row contains the **TABLE END** keyword in column A
 
+The header row holds the names of the columns: if the row after a table keyword has numbers in its amount or price columns (e.g. `crypto_in` or `spot_price`), it's a transaction, so the table has no header row, and RP2 stops with an error that names the row.
+
 Here follows an example of an input spreadsheet with 2 sheets (one for BTC and one for ETH) and 3 tables (IN, OUT and INTRA). Note that in this case the user decided to have some custom columns for their own purposes: these columns must not be referenced in the config file and will be ignored by RP2. See also an [ODS spreadsheet example](../input/crypto_example.ods) to learn more.
 ![Input spreadsheet example](images/input_spreadsheet.png)
 
