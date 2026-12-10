@@ -32,7 +32,8 @@ from rp2.transaction_set import TransactionSet
 # the crypto fees of in-transactions). Example: a sale and a transfer with a fee at the same instant: the sale takes its coins first, then
 # the fee. Per-wallet application processes transfers before sales instead (see _TRANSACTION_CLASS_2_RANK in transfer_analyzer.py), so
 # that coins received at an instant can be sold at that instant. The review of eprbell/rp2#155 (R13) decided to keep both orders: changing
-# the universal one would change the results of past years.
+# the universal one would change the results of past years. Within a class, both applications use this order of the table: e.g. a sale and
+# the fee-only out-transaction of a purchase with a crypto fee at the same instant: the sale takes its coins first, then the fee.
 _UNIVERSAL_CLASS_2_RANK: Dict[type, int] = {InTransaction: 0, OutTransaction: 1, IntraTransaction: 2}
 
 

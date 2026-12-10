@@ -39,16 +39,19 @@ from rp2.wallet_lot import WalletLot
 _TRANSACTION_CLASS_2_RANK: Dict[type, int] = {InTransaction: 0, IntraTransaction: 1, OutTransaction: 2}
 
 
-# Sort key of a transaction: transactions are processed by time, then by class (see _TRANSACTION_CLASS_2_RANK), then by row. Example: a
-# buy and a sale at 10:00 are processed buy first, so the sale can use the coins just bought.
+# Sort key of a transaction: transactions are processed by time, then by class (see _TRANSACTION_CLASS_2_RANK). Example: a buy and a sale at
+# 10:00 are processed buy first, so the sale can use the coins just bought. Python's sort is stable, so transactions of the same class at the
+# same instant keep the order of the input data, as in universal application (see _universal_processing_order() in input_data.py): the order
+# of their table, in which the fee-only out-transactions that the parser creates for the crypto fees of in-transactions come after the rows
+# of the input. They have negative rows, so ordering by row would put them first. Example: a purchase with a crypto fee and a sale at the
+# same instant: in both applications the sale takes its coins first, then the fee.
 class _TransactionProcessingKey(NamedTuple):
     timestamp: float
     class_rank: int
-    row: int
 
 
 def _transaction_processing_order(transaction: AbstractTransaction) -> _TransactionProcessingKey:
-    return _TransactionProcessingKey(transaction.timestamp.timestamp(), _TRANSACTION_CLASS_2_RANK[type(transaction)], transaction.row)
+    return _TransactionProcessingKey(transaction.timestamp.timestamp(), _TRANSACTION_CLASS_2_RANK[type(transaction)])
 
 
 class TransferAnalysisResult(NamedTuple):
@@ -281,7 +284,8 @@ class TransferAnalyzer:
             self.__universal_input_data.unfiltered_out_transaction_set,
             self.__universal_input_data.unfiltered_intra_transaction_set,
         ]:
-            # The isinstance() check only narrows the type of the set's entries (always transactions).
+            # The isinstance() check only narrows the type of the set's entries (always transactions). Each set lists its entries by time, in
+            # the order of its table at the same instant: the sort below keeps that order within each class.
             all_transactions.extend(transaction for transaction in transaction_set if isinstance(transaction, AbstractTransaction))
         all_transactions.sort(key=_transaction_processing_order)
 

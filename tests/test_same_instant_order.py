@@ -20,13 +20,24 @@
 # and a transfer from the wallet to itself with a fee of 0.25 coins.
 
 import unittest
-from typing import List, NamedTuple, Tuple, cast
+from pathlib import Path
+from typing import Dict, List, NamedTuple, Tuple, cast
 
+from input_file_common import ROOT_PATH
+from linked_exchange_common import AssetRows, buy, sell, write_input
 from per_wallet_common import AbstractPerWalletTest, _create_configuration, _In, _Intra, _Out
 
+from rp2.abstract_accounting_method import AbstractAccountingMethod
 from rp2.abstract_transaction import AbstractTransaction
 from rp2.computed_data import ComputedData
+from rp2.configuration import Configuration
 from rp2.gain_loss import GainLoss
+from rp2.input_data import InputData
+from rp2.ods_parser import open_ods, parse_ods
+from rp2.plugin.accounting_method.fifo import AccountingMethod as AccountingMethodFIFO
+from rp2.plugin.accounting_method.hifo import AccountingMethod as AccountingMethodHIFO
+from rp2.plugin.accounting_method.lifo import AccountingMethod as AccountingMethodLIFO
+from rp2.plugin.country.us import US
 from rp2.rp2_decimal import ZERO, RP2Decimal
 from rp2.tax_engine import compute_tax, compute_tax_per_wallet
 
@@ -56,6 +67,20 @@ def _takes(computed_data: ComputedData) -> List[_Take]:
 
 def _total_gain(computed_data: ComputedData) -> RP2Decimal:
     return sum((cast(GainLoss, entry).fiat_gain for entry in computed_data.gain_loss_set), ZERO)
+
+
+# The total gain (or loss) of the long-term and of the short-term disposals.
+class _GainByTerm(NamedTuple):
+    long_term: RP2Decimal
+    short_term: RP2Decimal
+
+
+def _gain_by_term(computed_data: ComputedData) -> _GainByTerm:
+    gain_losses: List[GainLoss] = [cast(GainLoss, entry) for entry in computed_data.gain_loss_set]
+    return _GainByTerm(
+        sum((gain_loss.fiat_gain for gain_loss in gain_losses if gain_loss.is_long_term_capital_gains()), ZERO),
+        sum((gain_loss.fiat_gain for gain_loss in gain_losses if not gain_loss.is_long_term_capital_gains()), ZERO),
+    )
 
 
 class TestSameInstantOrder(AbstractPerWalletTest):
@@ -109,6 +134,45 @@ class TestSameInstantOrder(AbstractPerWalletTest):
                     want_total_gain: RP2Decimal = RP2Decimal("225")
                     self.assertEqual(_total_gain(universal), want_total_gain)
                     self.assertEqual(_total_gain(per_wallet), want_total_gain)
+
+    # The example of the next test in the given year, read from an input file as RP2 reads it: lot "old" (1 coin at $100, two years earlier),
+    # then, at the same instant, lot "new" (1 coin at $300, with a crypto fee of 0.1 coins) and a sale of 1 coin at $250.
+    def _read_purchase_fee_and_sale(self, year: int) -> Tuple[Configuration, InputData]:
+        output_dir: Path = ROOT_PATH / Path("output") / Path(self.__module__) / Path(f"purchase_fee_and_sale_{year}")
+        asset_2_rows: Dict[str, AssetRows] = {
+            "B1": AssetRows(
+                [buy(f"{year - 2}-03-01T12:00Z", "B1", 1.0, 100.0, "old"), buy(f"{year}-06-01T12:00Z", "B1", 1.0, 300.0, "new", crypto_fee=0.1)],
+                [sell(f"{year}-06-01T12:00Z", "B1", 1.0, 250.0, "s1")],
+            )
+        }
+        configuration_path, input_path = write_input(output_dir, asset_2_rows)
+        configuration: Configuration = Configuration(str(configuration_path), US())
+        input_file_handle: object = open_ods(configuration, str(input_path))
+        return configuration, parse_ods(configuration, "B1", input_file_handle)
+
+    # Two out-transactions at the same instant: the sale and the fee of the purchase. The parser models the crypto fee of a purchase with a
+    # fee-only out-transaction, which it adds after the rows of the input, with a negative row (its unique id is the purchase's). Both
+    # applications process the out-transactions of an instant in the order of the input, so the sale takes its coins first, then the fee:
+    # - FIFO: the sale takes "old" (a long-term gain of $150), the fee 0.1 coins of "new" ($30 for $33 of basis, a short-term loss of $3);
+    # - LIFO and HIFO: the sale takes "new" (a short-term loss of $80), the fee 0.1 coins of "old" (a long-term gain of $20).
+    # The same events give the same results in 2024 (universal application) and in 2025 (per-wallet application). Before the fix per-wallet
+    # application processed them by row, so the fee went first and took other coins: e.g. with FIFO, 0.1 coins of "old", and the sale the
+    # other 0.9 coins of "old" and 0.1 coins of "new", a long-term gain of $155 and a short-term loss of $8 (the same total).
+    def test_purchase_fee_and_sale_at_the_same_instant(self) -> None:
+        fifo_takes: List[_Take] = [_Take("new", "new", RP2Decimal("0.1"), RP2Decimal("33")), _Take("s1", "old", RP2Decimal("1"), RP2Decimal("100"))]
+        lifo_takes: List[_Take] = [_Take("new", "old", RP2Decimal("0.1"), RP2Decimal("10")), _Take("s1", "new", RP2Decimal("1"), RP2Decimal("330"))]
+        cases: List[Tuple[AbstractAccountingMethod, List[_Take], _GainByTerm]] = [
+            (AccountingMethodFIFO(), fifo_takes, _GainByTerm(RP2Decimal("150"), RP2Decimal("-3"))),
+            (AccountingMethodLIFO(), lifo_takes, _GainByTerm(RP2Decimal("20"), RP2Decimal("-80"))),
+            (AccountingMethodHIFO(), lifo_takes, _GainByTerm(RP2Decimal("20"), RP2Decimal("-80"))),
+        ]
+        for year in (2024, 2025):
+            configuration, input_data = self._read_purchase_fee_and_sale(year)
+            for method, want_takes, want_gain_by_term in cases:
+                with self.subTest(year=year, method=method.name):
+                    computed_data = compute_tax_per_wallet(configuration, self._create_accounting_engine({1970: method}), input_data)
+                    self.assertEqual(_takes(computed_data), want_takes)
+                    self.assertEqual(_gain_by_term(computed_data), want_gain_by_term)
 
 
 if __name__ == "__main__":
