@@ -16,13 +16,15 @@
 # input, and the transactions that RP2 creates by the transaction they come from (see AbstractTransaction.get_name()). Before, a lot that a
 # transfer without unique id created in a wallet was "/-1", and the crypto fee of a purchase without unique id had no name.
 
+import re
 import unittest
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Dict, List, Optional
+from typing import Dict, List, NamedTuple, Optional, Tuple
 
-from input_file_common import ROOT_PATH
-from linked_exchange_common import AssetRows, buy, read_input_data, sell
+from input_file_common import ROOT_PATH, RP2Run
+from linked_exchange_common import TAX_REPORT_SHEETS, AssetRows, buy, read_input_data, run_rp2_on, sell
+from ods_diff import ReportCell, read_sheet_cells, read_sheet_rows
 
 from rp2.abstract_transaction import TransactionNameTexts
 from rp2.account import Account
@@ -39,6 +41,15 @@ _KRAKEN: Account = Account("Kraken", "Bob")
 _BLOCKFI: Account = Account("BlockFi", "Bob")
 _TRANSFER_TIMESTAMP: datetime = datetime(2025, 2, 1, 15, tzinfo=timezone.utc)
 _SWITCH_TIMESTAMP: datetime = datetime(2025, 1, 1, tzinfo=timezone.utc)
+
+
+# The Unique Id cells of a row of the Gain / Loss Detail table of the full report: the taxable event's and the acquired lot's, and whether they
+# link to a row of the In-Out sheet.
+class _DetailIds(NamedTuple):
+    taxable_event: str
+    taxable_event_link: bool
+    acquired_lot: str
+    acquired_lot_link: bool
 
 
 class TestTransactionNames(unittest.TestCase):
@@ -177,6 +188,61 @@ class TestTransactionNames(unittest.TestCase):
         names: List[str] = [purchase.get_name(texts), lot.get_name(texts), piece.get_name(texts), self._crypto_fee(purchase).get_name(texts)]
         want_names: List[str] = ["R3@B1", f"T[{lot.row}<R11@B1]", f"L[{piece.row}<R3@B1]", "F[R3@B1]"]
         self.assertEqual(names, want_names)
+
+
+# C14 of the third review: the Unique Id cells of the reports name the transactions without unique id by their input row, with and without
+# -f. Before, they were empty, also where they linked to a row of the In-Out sheet; only a lot that -f leaves out of the In-Out sheet was
+# named by its row (R17).
+class TestNamesInReports(unittest.TestCase):
+    def setUp(self) -> None:
+        self.maxDiff = None  # pylint: disable=invalid-name
+
+    # The Unique Id cells of the Gain / Loss Detail table (taxable event and acquired lot, columns 10 and 18) and of the US tax report (lot and
+    # taxable event, columns 11 and 13), with and without -f. Example: a purchase of 2 B1 without unique id, with a crypto fee of 0.1 B1, in
+    # row 3 of the B1 input sheet, and the sale of 1 B1 without unique id, in row 7, in 2024. The crypto fee is a disposal of units of the
+    # purchase. With -f between the purchase and the sale, the purchase has no row in the In-Out sheet, so its cells have no link.
+    def test_unique_id_cells(self) -> None:
+        asset_2_rows: Dict[str, AssetRows] = {
+            "B1": AssetRows([buy("2024-01-10T15:00Z", "B1", 2.0, 100.0, "", crypto_fee=0.1)], [sell("2024-03-01T15:00Z", "B1", 1.0, 200.0, "")]),
+        }
+        purchase, sale, crypto_fee = "row 3 of the B1 input sheet", "row 7 of the B1 input sheet", "crypto fee of row 3 of the B1 input sheet"
+        cases: List[Tuple[str, List[str], List[_DetailIds], List[List[str]]]] = [
+            (
+                "names_in_reports",
+                [],
+                [_DetailIds(crypto_fee, True, purchase, True), _DetailIds(sale, True, purchase, True)],
+                [["Capital Gains", purchase, sale], ["Investment Expenses", purchase, crypto_fee]],
+            ),
+            (
+                "names_in_reports_after_the_start_date",
+                ["-f", "2024-02-01"],
+                [_DetailIds(sale, True, purchase, False)],
+                [["Capital Gains", purchase, sale]],
+            ),
+        ]
+        for name, arguments, want_detail_ids, want_tax_report_ids in cases:
+            with self.subTest(arguments=arguments):
+                output_dir: Path = ROOT_PATH / Path("output") / Path(self.__module__) / Path(name)
+                run_result: RP2Run = run_rp2_on(output_dir, asset_2_rows, ("rp2_us", "-m", "fifo", *arguments))
+                self.assertEqual(run_result.returncode, 0, msg=run_result.output)
+                # The rows of gains and losses: their acquired lot description starts with its fraction (e.g. 1/1: ...).
+                detail_rows: List[List[ReportCell]] = [
+                    cells
+                    for cells in read_sheet_cells(run_result.get_report_path("rp2_full_report"), "B1 Tax") or []
+                    if len(cells) > 19 and re.match(r"\d+/\d+: ", cells[19].text)
+                ]
+                detail_ids: List[_DetailIds] = [
+                    _DetailIds(cells[10].text, cells[10].link_sheet == "B1 In-Out", cells[18].text, cells[18].link_sheet == "B1 In-Out")
+                    for cells in detail_rows
+                ]
+                self.assertEqual(detail_ids, want_detail_ids)
+                tax_report_ids: List[List[str]] = [
+                    [sheet, str(row[11]), str(row[13])]
+                    for sheet in TAX_REPORT_SHEETS
+                    for row in read_sheet_rows(run_result.get_report_path("tax_report_us"), sheet) or []
+                    if len(row) > 13 and row[1] == "B1"
+                ]
+                self.assertEqual(tax_report_ids, want_tax_report_ids)
 
 
 if __name__ == "__main__":

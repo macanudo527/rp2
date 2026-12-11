@@ -171,7 +171,9 @@ class Generator(AbstractODSGenerator):
             self._fill_cell(sheet, row_index, 8, gain_loss.fiat_gain, visual_style=transparent_vs, data_style="fiat")
             self._fill_cell(sheet, row_index, 9, transaction_type, visual_style=taxable_event_note_vs)
             self._fill_cell(sheet, row_index, 12, taxable_event_note, visual_style=taxable_event_note_vs)
-            self._fill_cell(sheet, row_index, 13, gain_loss.taxable_event.unique_id, visual_style=taxable_event_note_vs)
+            # The Unique Id cells name the taxable event and the lot by their unique id or, without one, by their row in the input (see
+            # AbstractTransaction.get_name()): e.g. row 4 of the B1 input sheet. Before (C14 of the third review), they were empty.
+            self._fill_cell(sheet, row_index, 13, gain_loss.taxable_event.get_name(self._get_transaction_name_texts()), visual_style=taxable_event_note_vs)
             self._fill_cell(sheet, row_index, 14, "LONG" if gain_loss.is_long_term_capital_gains() else "SHORT", visual_style=taxable_event_note_vs)
             self._fill_cell(sheet, row_index, 15, gain_loss.taxable_event.timestamp, visual_style=taxable_event_note_vs)
 
@@ -189,7 +191,7 @@ class Generator(AbstractODSGenerator):
                 self._fill_cell(sheet, row_index, 2, acquisition_date.strftime("%Y/%m/%d"), visual_style=acquired_lot_note_vs)
                 self._fill_cell(sheet, row_index, 5, gain_loss.fiat_cost_basis, visual_style=acquired_lot_note_vs, data_style="fiat")
                 self._fill_cell(sheet, row_index, 10, acquired_lot_note, visual_style=acquired_lot_note_vs)
-                self._fill_cell(sheet, row_index, 11, gain_loss.acquired_lot.unique_id, visual_style=acquired_lot_note_vs)
+                self._fill_cell(sheet, row_index, 11, gain_loss.acquired_lot.get_name(self._get_transaction_name_texts()), visual_style=acquired_lot_note_vs)
             else:
                 self._fill_cell(sheet, row_index, 2, "", visual_style=transparent_vs)
                 self._fill_cell(sheet, row_index, 5, "", visual_style=transparent_vs)

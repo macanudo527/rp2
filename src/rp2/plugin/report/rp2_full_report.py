@@ -23,7 +23,7 @@ import ezodf
 
 from rp2.abstract_country import AbstractCountry
 from rp2.abstract_entry import AbstractEntry
-from rp2.abstract_transaction import AbstractTransaction
+from rp2.abstract_transaction import AbstractTransaction, TransactionNameTexts
 from rp2.balance import BalanceSet
 from rp2.computed_data import ComputedData, YearlyGainLoss
 from rp2.gain_loss import GainLoss
@@ -803,14 +803,6 @@ class Generator(AbstractODSGenerator):
             return value
         return get_row_hyperlink(self.get_tax_sheet_name(asset), row, value)
 
-    # How the Gain / Loss Detail table names the original lot of a gain or loss: its unique id. If it has none and a date filter (-f, -t)
-    # leaves it out of the In-Out sheet, so that its cells have no link either, its row in the input file. Example: a purchase in row 4 of
-    # sheet B1 of the input, without unique id, made before the -f date: "row 4 of the B1 input sheet".
-    def __get_lot_reference(self, lot: InTransaction) -> str:
-        if lot.unique_id or self.__get_in_out_sheet_row(lot) is not None:
-            return lot.unique_id
-        return _("row {} of the {} input sheet").format(lot.row, lot.asset)
-
     def __get_in_out_sheet_row(self, transaction: AbstractTransaction) -> Optional[int]:
         if transaction not in self.__in_out_sheet_transaction_2_row:
             return None
@@ -822,6 +814,12 @@ class Generator(AbstractODSGenerator):
         )
 
         gain_loss_set: GainLossSet = computed_data.gain_loss_set
+        # The Unique Id cells of the taxable event and of the acquired lot name them by their unique id or, without one, by their row in the
+        # input, with or without date filters (see AbstractTransaction.get_name()): e.g. row 4 of the B1 input sheet, or crypto fee of row 4 of
+        # the B1 input sheet for the out-transaction that models the crypto fee of a purchase. They link to the row of the In-Out sheet, if
+        # the date filters (-f, -t) leave one. Before (C14 of the third review of eprbell/rp2#155), a cell without unique id was empty, also
+        # where it linked to a row, and with a date filter that left out a lot, the lot was named by its row (R17).
+        name_texts: TransactionNameTexts = self._get_transaction_name_texts()
 
         taxable_event_style_modifier: str = ""
         acquired_lot_style_modifier: str = "_alt"
@@ -897,7 +895,7 @@ class Generator(AbstractODSGenerator):
                 sheet,
                 row_index,
                 10,
-                self.__get_hyperlinked_transaction_value(gain_loss.taxable_event, gain_loss.taxable_event.unique_id),
+                self.__get_hyperlinked_transaction_value(gain_loss.taxable_event, gain_loss.taxable_event.get_name(name_texts)),
                 visual_style=taxable_event_style,
                 data_style="fiat",
             )
@@ -980,7 +978,7 @@ class Generator(AbstractODSGenerator):
                     sheet,
                     row_index,
                     18,
-                    self.__get_hyperlinked_transaction_value(source_lot, self.__get_lot_reference(source_lot)),
+                    self.__get_hyperlinked_transaction_value(source_lot, source_lot.get_name(name_texts)),
                     visual_style=acquired_lot_style,
                     data_style="fiat",
                 )

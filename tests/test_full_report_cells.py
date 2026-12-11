@@ -118,9 +118,10 @@ class TestFullReportCells(unittest.TestCase):
             link_row: int = cell.link_row or 0
             self.assertEqual(in_out_rows[link_row - 1][14].text, "i1")
 
-    # A lot without unique id that a date filter leaves out of the In-Out sheet has no link: the Gain / Loss Detail table names it by its row
-    # in the input file instead. Example: a purchase without unique id in row 3 of sheet B1 of the input (after the IN line and the header),
-    # made before the -f date. Before, the cell was empty. Without -f, the lot has a row in the In-Out sheet and the cell links to it.
+    # The Gain / Loss Detail table names a lot without unique id by its row in the input file, with or without date filters. Example: a
+    # purchase without unique id in row 3 of sheet B1 of the input (after the IN line and the header). With -f after the purchase, the lot has
+    # no row in the In-Out sheet, so the cell has no link (before R17, the cell was empty). Without -f, the cell links to the lot's row of the
+    # In-Out sheet (before C14 of the third review, its text was empty).
     def test_lot_without_unique_id_before_the_start_date(self) -> None:
         rows: List[List[Union[str, float]]] = [
             ["IN"],
@@ -134,7 +135,7 @@ class TestFullReportCells(unittest.TestCase):
         ]
         for name, arguments, want_text, want_link in (
             ("lot_before_the_start_date", ["-f", "2024-06-01"], "row 3 of the B1 input sheet", False),
-            ("lot_in_the_report", [], "", True),
+            ("lot_in_the_report", [], "row 3 of the B1 input sheet", True),
         ):
             with self.subTest(arguments=arguments):
                 run_result = self._run(name, rows, arguments)
