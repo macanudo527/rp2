@@ -16,22 +16,20 @@
 # timestamp_parser.py). Before, python-dateutil read the whole timestamp: a time zone abbreviation took the meaning of the computer's own
 # time zone (2024-12-31 23:30:00 CST was UTC-6 on a computer set to Chicago time, UTC+8 on one set to Shanghai time and an error on one set
 # to UTC), GMT+3 was UTC-3, a second offset replaced the first, and a missing part of the date came from the current date. The tests run on
-# this computer and, on Unix, on computers set to other time zones (the TZ environment variable sets the computer's time zone, and it can be
-# changed at run time only on Unix).
+# this computer and, on Unix, on computers set to other time zones (see computer_time_zones.py).
 
-import os
 import re
-import time
 import unittest
 from datetime import datetime, timedelta, timezone
 from typing import Callable, List, NamedTuple
 
+from computer_time_zones import CHINA_TIME, US_CENTRAL_TIME, US_PACIFIC_TIME, UTC, ComputerTimeZone, can_set_computer_time_zone, computer_set_to
 from dateutil.tz import tzoffset, tzutc
 
 from rp2.configuration import Configuration
 from rp2.rp2_error import RP2ValueError
 
-_COMPUTER_TIMEZONES: List[str] = ["UTC", "America/Chicago", "Asia/Shanghai", "America/Los_Angeles"]
+_COMPUTER_TIME_ZONES: List[ComputerTimeZone] = [UTC, US_CENTRAL_TIME, CHINA_TIME, US_PACIFIC_TIME]
 
 
 # An accepted timestamp, its instant and its offset from UTC.
@@ -69,24 +67,14 @@ class TestTimestamps(unittest.TestCase):
     def setUp(self) -> None:
         self.maxDiff = None  # pylint: disable=invalid-name
 
-    # Runs check on this computer and, on Unix, on a computer set to each of _COMPUTER_TIMEZONES.
+    # Runs check on this computer and, on Unix, on a computer set to each of _COMPUTER_TIME_ZONES.
     def _on_computers_in_different_time_zones(self, check: Callable[[], None]) -> None:
         check()
-        if not hasattr(time, "tzset"):
+        if not can_set_computer_time_zone():
             return
-        old_computer_timezone = os.environ.get("TZ")
-        try:
-            for computer_timezone in _COMPUTER_TIMEZONES:
-                os.environ["TZ"] = computer_timezone
-                time.tzset()
-                with self.subTest(computer_timezone=computer_timezone):
-                    check()
-        finally:
-            if old_computer_timezone is None:
-                os.environ.pop("TZ", None)
-            else:
-                os.environ["TZ"] = old_computer_timezone
-            time.tzset()
+        for computer_time_zone in _COMPUTER_TIME_ZONES:
+            with self.subTest(computer_time_zone=computer_time_zone.description), computer_set_to(computer_time_zone):
+                check()
 
     def _assert_rejected(self, text: str, message: str) -> None:
         with self.subTest(text=text):

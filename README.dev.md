@@ -210,6 +210,8 @@ So a golden file records what RP2 produced when it was made, not that it's right
 
 The comment at the top of the model, property and allocation tests says what their inputs cover (e.g. the generated histories have no purchase on February 29th). When a repair concerns a kind of input that they don't cover, add it to them, as well as a test of the repair.
 
+Tests that check that the results don't depend on the computer's own time zone (e.g. [test_tax_dates.py](tests/test_tax_dates.py)) set it with [computer_time_zones.py](tests/computer_time_zones.py), on Unix only. It uses POSIX time zone strings (e.g. `CST6CDT,M3.2.0,M11.1.0` for US Central time), which don't need the system's time zone data, and fails if a time zone doesn't take effect. Don't set the computer's time zone to an IANA name (e.g. `America/Chicago`) in a test: without time zone data, the C library silently uses UTC, and the test passes without testing the time zone.
+
 ## Creating a Release
 This section is for project maintainers.
 

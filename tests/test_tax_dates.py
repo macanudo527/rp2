@@ -23,14 +23,13 @@
 # Example from the review: with America/New_York, 2025-12-31T23:30:00-08:00 (11:30 PM in Los Angeles) is 2:30 AM of January 1st, 2026 in
 # New York, so it's in tax year 2026 and uses the accounting method of 2026.
 
-import os
 import shutil
-import time
 import unittest
 from datetime import date, datetime, timezone
 from pathlib import Path
 from typing import Dict, List, NamedTuple, Optional
 
+from computer_time_zones import JAPAN_TIME, US_EASTERN_TIME, US_PACIFIC_TIME, UTC, can_set_computer_time_zone, computer_set_to
 from ods_diff import read_sheet_rows
 from per_wallet_common import _ASSET, _COINBASE, _KRAKEN, AbstractPerWalletTest, _create_configuration, _GainLoss, _GainLossTuple, _In, _Out, _sorted
 
@@ -273,21 +272,10 @@ class TestTaxDates(AbstractPerWalletTest):
                     sale = next(transaction for transaction in transactions if isinstance(transaction, _Out) and transaction.unique_id == want_sale)
                     self.assertEqual(sale_rows[0][15], str(datetime.fromisoformat(sale.timestamp)))
 
-    # The results don't depend on the time zone of the computer (set by the TZ environment variable; it can be changed at run time only on
-    # Unix).
+    # The results don't depend on the time zone of the computer (see computer_time_zones.py; it can be changed at run time only on Unix).
     def test_results_do_not_depend_on_the_computer_time_zone(self) -> None:
-        if not hasattr(time, "tzset"):
+        if not can_set_computer_time_zone():
             self.skipTest("time.tzset() is only available on Unix")
-        old_computer_timezone = os.environ.get("TZ")
-
-        def restore_computer_timezone() -> None:
-            if old_computer_timezone is None:
-                os.environ.pop("TZ", None)
-            else:
-                os.environ["TZ"] = old_computer_timezone
-            time.tzset()
-
-        self.addCleanup(restore_computer_timezone)
         fifo_then_hifo: Dict[int, AbstractAccountingMethod] = {1970: AccountingMethodFIFO(), 2026: AccountingMethodHIFO()}
         cases = [
             _Case(
@@ -303,12 +291,11 @@ class TestTaxDates(AbstractPerWalletTest):
                 years_2_methods=fifo_then_hifo,
             ),
         ]
-        for computer_timezone in ("UTC", "America/Los_Angeles", "America/New_York", "Asia/Tokyo"):
-            os.environ["TZ"] = computer_timezone
-            time.tzset()
-            for case in cases:
-                with self.subTest(computer_timezone=computer_timezone, name=case.description):
-                    self._run(case)
+        for computer_time_zone in (UTC, US_PACIFIC_TIME, US_EASTERN_TIME, JAPAN_TIME):
+            with self.subTest(computer_time_zone=computer_time_zone.description), computer_set_to(computer_time_zone):
+                for case in cases:
+                    with self.subTest(name=case.description):
+                        self._run(case)
 
     # Countries without a time zone in their configuration (all but the US, which allows per-wallet application) keep the dates of their
     # timestamps: in Japan, 2025-12-31T23:30:00-08:00 is in 2025.

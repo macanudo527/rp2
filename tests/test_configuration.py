@@ -16,13 +16,13 @@ import os
 import re
 import subprocess
 import sys
-import time
 import unittest
 from configparser import ConfigParser
 from datetime import datetime, timedelta, timezone
 from tempfile import NamedTemporaryFile, TemporaryDirectory
 from typing import Dict, Optional, Set
 
+from computer_time_zones import CHINA_TIME, US_CENTRAL_TIME, US_PACIFIC_TIME, UTC, can_set_computer_time_zone, computer_set_to
 from dateutil.tz import tzoffset, tzutc
 
 from rp2.abstract_country import AbstractCountry
@@ -185,24 +185,12 @@ class TestConfiguration(unittest.TestCase):  # pylint: disable=too-many-public-m
                 with self.assertRaisesRegex(RP2ValueError, re.escape(f"invalid 'timezone': unknown IANA time zone '{name}': identifiers are case-sensitive")):
                     self._test_config(self._per_wallet_config({"timezone": name}))
 
-    # The same configuration gives the same time zone on computers set to different time zones (the TZ environment variable sets the
-    # computer's time zone; it can be changed at run time only on Unix).
-    @unittest.skipUnless(hasattr(time, "tzset"), "time.tzset() is only available on Unix")
+    # The same configuration gives the same time zone on computers set to different time zones (see computer_time_zones.py; it can be
+    # changed at run time only on Unix).
+    @unittest.skipUnless(can_set_computer_time_zone(), "time.tzset() is only available on Unix")
     def test_per_wallet_timezone_on_computers_in_different_time_zones(self) -> None:
-        old_computer_timezone = os.environ.get("TZ")
-
-        def restore_computer_timezone() -> None:
-            if old_computer_timezone is None:
-                os.environ.pop("TZ", None)
-            else:
-                os.environ["TZ"] = old_computer_timezone
-            time.tzset()
-
-        self.addCleanup(restore_computer_timezone)
-        for computer_timezone in ("UTC", "America/Chicago", "Asia/Shanghai", "America/Los_Angeles"):
-            os.environ["TZ"] = computer_timezone
-            time.tzset()
-            with self.subTest(computer_timezone=computer_timezone):
+        for computer_time_zone in (UTC, US_CENTRAL_TIME, CHINA_TIME, US_PACIFIC_TIME):
+            with self.subTest(computer_time_zone=computer_time_zone.description), computer_set_to(computer_time_zone):
                 configuration = self._test_config(self._per_wallet_config({}))
                 assert configuration.per_wallet_configuration is not None
                 # The start of 2025 in New York is 5 AM UTC.
