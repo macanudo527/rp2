@@ -57,7 +57,7 @@ Here follows an example of an input spreadsheet with 2 sheets (one for BTC and o
 
 ### **IN**-Transaction Table Format
 **IN**-transactions describe crypto flowing in (e.g. airdrop, buy, hard fork, income, interest, mining, staking, wages) and are contained in the **IN**-table. They have the following parameters (parameter/column mapping is described in the **in_header** section of the config file):
-  * **timestamp**: time at which the transaction occurred. It must have a date with year (four digits), month and day, a time with hour and minute, and a time zone at the end, right after the time. E.g.: "2020-01-21 11:15:00+00:00". See [timestamps](#timestamps) for the accepted formats.
+  * **timestamp**: time at which the transaction occurred. It must have a date with year (four digits), month and day, a time, and a time zone at the end, right after the time. E.g.: "2020-01-21 11:15:00+00:00". See [timestamps](#timestamps) for the accepted formats.
   * **asset**: which cryptocurrency was transacted (e.g. BTC, ETH, etc.). It must match the name of the spreadsheet and one of the values in the **assets** section of the config file.
   * **exchange**: exchange or wallet on which the transaction occurred (e.g. Coinbase, Coinbase Pro, BlockFi, etc.). It must match one of the values in the **exchanges** section of the config file.
   * **holder**: exchange account or wallet owner. It must match one of the values in the **holders** section of the config file.
@@ -75,7 +75,7 @@ Here follows an example of an input spreadsheet with 2 sheets (one for BTC and o
 
 ### **OUT**-Transaction Table Format
 **OUT**-transactions describe crypto flowing out (e.g. donate, fee, gift, sell) and are contained in the **OUT**-table. They have the following parameters (parameter/column mapping is described in the **out_header** section of the config file):
-  * **timestamp**: time at which the transaction occurred. It must have a date with year (four digits), month and day, a time with hour and minute, and a time zone at the end, right after the time. E.g.: "2020-01-21 11:15:00+00:00". See [timestamps](#timestamps) for the accepted formats.
+  * **timestamp**: time at which the transaction occurred. It must have a date with year (four digits), month and day, a time, and a time zone at the end, right after the time. E.g.: "2020-01-21 11:15:00+00:00". See [timestamps](#timestamps) for the accepted formats.
   * **asset**: which cryptocurrency was transacted (e.g. BTC, ETH, etc.). It must match the name of the spreadsheet and one of the values in the **assets** section of the config file.
   * **exchange**: exchange or wallet on which the transaction occurred (e.g. Coinbase, Coinbase Pro, BlockFi, etc.). It must match one of the values in the **exchanges** section of the config file.
   * **holder**: exchange account or wallet owner. It must match one of the values in the **holders** section of the config file.
@@ -92,7 +92,7 @@ Here follows an example of an input spreadsheet with 2 sheets (one for BTC and o
 
 ### **INTRA**-Transaction Table Format
 **INTRA**-transactions describe crypto moving across accounts owned by the same person and are contained in the **INTRA**-table. They  have the following parameters (parameter/column mapping is described in the **intra_header** section of the config file):
-  * **timestamp**: time at which the transaction occurred. It must have a date with year (four digits), month and day, a time with hour and minute, and a time zone at the end, right after the time. E.g.: "2020-01-21 11:15:00+00:00". See [timestamps](#timestamps) for the accepted formats.
+  * **timestamp**: time at which the transaction occurred. It must have a date with year (four digits), month and day, a time, and a time zone at the end, right after the time. E.g.: "2020-01-21 11:15:00+00:00". See [timestamps](#timestamps) for the accepted formats.
   * **asset**: which cryptocurrency was transacted (e.g. BTC, ETH, etc.). It must match the name of the spreadsheet and one of the values in the **assets** section of the config file.
   * **from_exchange**: exchange or wallet from which the transfer of cryptocurrency occurred (e.g. Coinbase, Coinbase Pro, BlockFi, etc.). It must match one of the values in the **exchanges** section of the config file.
   * **from_holder**: owner of the exchange account or wallet from which the transfer of cryptocurrency occurred. It must match one of the values in the **holders** section of the config file.
@@ -106,15 +106,19 @@ Here follows an example of an input spreadsheet with 2 sheets (one for BTC and o
 
 ### Timestamps
 A timestamp gives the same instant on every computer and on every day. It has:
-* a date with year (four digits), month and day, in any format that RP2 reads (e.g. `2020-01-21`, `01/21/2020` or `21 Jan 2020`);
-* a time with hour and minute, and optional seconds and fraction of a second (e.g. `11:15`, `11:15:00` or `11:15:00.342`), optionally followed by AM or PM. A missing second is 0;
-* a time zone at the end, right after the time: a numeric offset (e.g. `+01:00`, `-0500` or `+05`), or `Z`, `UTC` or `GMT`.
+* a date with year (four digits), month and day, in any format that RP2 reads (e.g. `2020-01-21`, `20200121`, `01/21/2020` or `21 Jan 2020`). ISO 8601 week dates (e.g. `2020-W04-2`) and ordinal dates (e.g. `2020-021`) aren't supported;
+* a time with hours and minutes separated by a colon, and optional seconds and fraction of a second (e.g. `11:15`, `11:15:00` or `11:15:00.342`), optionally followed by AM or PM. Right after a `T` that follows the date, the time can also be written in the other forms of ISO 8601: without colons, or with the hours only (e.g. `20200121T111500`, `2020-01-21T1115` or `2020-01-21T11`, which is 11:00). Missing minutes and seconds are 0;
+* a time zone at the end, right after the time: a numeric offset (e.g. `+01:00`, `+1:00`, `-0500` or `+05`), or `Z`, `UTC` or `GMT`.
 
-E.g. `2020-01-21 11:15:00+00:00`, `2020-02-01T11:18Z` and `01/21/2020 11:15 PM -05:00`. These are rejected, with an error that says what to write instead:
+E.g. `2020-01-21 11:15:00+00:00`, `2020-02-01T11:18Z`, `20200201T111800Z` and `01/21/2020 11:15 PM -05:00`. These are rejected, with an error that says what to write instead:
 * time zone names and abbreviations, like `CST` or `America/Chicago`: their meaning can depend on the computer (`CST` is US Central time for some and China time for others) or on the date. Older versions of RP2 read an abbreviation that matched the computer's own time zone as that zone, so the same input gave different results on different computers;
-* a time zone name with an offset, like `GMT+3` or `UTC-5`: in common usage `GMT+3` is 3 hours ahead of UTC, but older versions of RP2 read it as 3 hours behind (the POSIX convention). Write the numeric offset only (e.g. `+03:00`);
-* more than one time zone (e.g. `10:00:00+01:00 +02:00`), or other text after the time zone;
+* a time zone name with an offset, like `GMT+3`, `UTC-5` or `UTC+00:00`: in common usage `GMT+3` is 3 hours ahead of UTC, but older versions of RP2 read it as 3 hours behind (the POSIX convention). Write the numeric offset only (e.g. `+03:00`);
+* more than one time zone (e.g. `10:00:00+01:00 +02:00`), or other text after the time zone (e.g. `10:00:00+01:00 (CET)`);
+* a time zone that isn't right after the time, like `Mon Jan 1 10:00:00 UTC 2024` (the output of the Unix `date` command): write the year before the time (e.g. `Mon Jan 1 2024 10:00:00 UTC`);
+* a time without a colon, other than right after `T`, like `2024-01-01 1200Z`, `2024-01-01 12 PM +00:00` or `2024-01-01 12h30 +00:00`: a number without a colon can be a year or a time (e.g. `1200` is a year in `5 Mar 1200 10:00`), so write the hours and minutes with a colon (e.g. `12:00`);
 * a date without year, month or day (e.g. `Jan 2025 00:00:00Z`), and a two-digit year (e.g. `01/02/24`): older versions of RP2 took the missing part of the date, or the century, from the day they ran.
+
+Older versions of RP2 read most of these. Each accepted timestamp gives the instant that RP2 1.7.2 gave: RP2 rejects some forms that older versions read, but reads none differently.
 
 ## The Config File
 The config file tells RP2 how to interpret the input spreadsheet (i.e. what values are contained in what column). The purpose of the config file is input flexibility: unfortunately exchanges don't provide user transaction data in a standardized way, so customizing column positions can be useful. See an [example of config file](../config/crypto_example.ini) to learn more.

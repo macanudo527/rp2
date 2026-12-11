@@ -23,14 +23,16 @@ from rp2.rp2_error import RP2ValueError
 
 # The timestamps of the input are read so that the same text gives the same instant on every computer and on every day (R06 of the second
 # review of eprbell/rp2#155). A timestamp has:
-# - a date with year (four digits), month and day, in any order and format that python-dateutil reads (e.g. 2020-01-21, 01/21/2020 or
-#   21 Jan 2020);
-# - a time of day with hours and minutes, and optional seconds and fraction of a second (e.g. 11:15, 11:15:00 or 11:15:00.342), optionally
-#   followed by AM or PM. A missing second is 0;
-# - a time zone at the end, right after the time: a numeric offset (e.g. +01:00, -0500 or +05), or Z, UTC or GMT.
-# Examples: 2020-01-21 11:15:00+00:00, 2020-02-01T11:18Z and 01/21/2020 11:15 PM -05:00. RP2 reads the time zone itself, and python-dateutil
-# reads the date and the time without it. Before, python-dateutil read the whole timestamp, and these gave different results on different
-# computers or days, so they are rejected, with an error that says what to write instead:
+# - a date with year (four digits), month and day, in any order and format that python-dateutil reads (e.g. 2020-01-21, 20200121,
+#   01/21/2020 or 21 Jan 2020);
+# - a time of day with hours and minutes separated by a colon, and optional seconds and fraction of a second (e.g. 11:15, 11:15:00 or
+#   11:15:00.342), optionally followed by AM or PM. Right after a T that follows the date, the time can also be written in the other forms
+#   of ISO 8601 (C12 of the third review): without colons, or with the hours only (e.g. 20200121T111500, 2020-01-21T1115 or 2020-01-21T11,
+#   which is 11:00). Missing minutes and seconds are 0;
+# - a time zone at the end, right after the time: a numeric offset (e.g. +01:00, +1:00, -0500 or +05), or Z, UTC or GMT.
+# Examples: 2020-01-21 11:15:00+00:00, 2020-02-01T11:18Z, 20200201T1118Z and 01/21/2020 11:15 PM -05:00. RP2 reads the time zone itself,
+# and python-dateutil reads the date and the time without it. Before, python-dateutil read the whole timestamp, and these gave different
+# results on different computers or days, so they are rejected, with an error that says what to write instead:
 # - a time zone name or abbreviation (e.g. CST or America/Chicago): python-dateutil read an abbreviation that matches the computer's own time
 #   zone as that zone, so 2024-12-31 23:30:00 CST was at UTC-6 on a computer set to Chicago time, at UTC+8 on one set to Shanghai time and an
 #   error on one set to UTC;
@@ -40,19 +42,32 @@ from rp2.rp2_error import RP2ValueError
 # - a date without year, month or day (e.g. Jan 2025 00:00:00Z): python-dateutil took the missing part from the current date, so the
 #   result depended on the day RP2 ran (January 8th or 9th, depending also on the computer's time zone);
 # - a two-digit year (e.g. 01/02/24): its century depended on the current year.
+# Other forms that python-dateutil read are rejected too, because RP2 needs to find the time, and then the time zone right after it:
+# - a time without a colon, other than right after a T (e.g. 2024-01-01 1200Z, 2024-01-01 12 PM +00:00 or 2024-01-01 12h30 +00:00): a
+#   number without a colon can be a year or a time (e.g. 1200 is a year in 5 Mar 1200 10:00, and noon in 2024-03-05 1200);
+# - a time zone that isn't right after the time (e.g. Mon Jan 1 10:00:00 UTC 2024, the output of the Unix date command), or that has text
+#   after it (e.g. 10:00:00+01:00 (CET)).
+# ISO 8601 week dates (e.g. 2020-W04-2) and ordinal dates (e.g. 2020-021) are rejected, as before.
 
-# The time of day: hours and minutes, and optional seconds and fraction of a second. Not after a sign, a digit or a colon, so that the
-# hours and minutes of an offset (e.g. +00:00) aren't taken for a time.
-_TIME_OF_DAY: Pattern[str] = re.compile(r"(?<![\d:+-])\d{1,2}:\d{2}(?::\d{2}(?:[.,]\d+)?)?")
+# The time of day: hours and minutes, and optional seconds and fraction of a second (e.g. 11:15 or 11:15:00.342), not after a sign, a digit or
+# a colon, so that the hours and minutes of an offset (e.g. +00:00) aren't taken for a time. Or, right after a T that follows a digit of the
+# date, the ISO 8601 forms without colons: hours, hours and minutes, or hours, minutes and seconds with an optional fraction (e.g. T11, T1115
+# or T111500.342), not followed by a digit, a colon or a decimal mark (e.g. T11.5, an hour with a fraction, isn't a time of day).
+_TIME_OF_DAY: Pattern[str] = re.compile(r"(?<![\d:+-])\d{1,2}:\d{2}(?::\d{2}(?:[.,]\d+)?)?|(?<=\d[Tt])\d{2}(?:\d{2}(?:\d{2}(?:[.,]\d+)?)?)?(?![\d:.,])")
 # AM or PM after the time of day (e.g. PM, pm or p.m.).
 _AM_PM: Pattern[str] = re.compile(r"\s*[AaPp]\.?\s?[Mm]\.?(?![A-Za-z])")
-# A valid time zone: Z, UTC or GMT, or a numeric offset with two-digit hours and minutes (e.g. +01:00 or -0500) or hours only (e.g. +05).
-_TIME_ZONE: Pattern[str] = re.compile(r"(?P<utc>Z|z|UTC|GMT)|(?P<sign>[+-])(?:(?P<hours>\d{2}):?(?P<minutes>\d{2})|(?P<only_hours>\d{1,2}))")
+# A valid time zone: Z, UTC or GMT, or a numeric offset: hours and minutes with a colon (e.g. +01:00 or +5:30), hours and minutes without a
+# colon (e.g. -0500), or hours only (e.g. +05 or +5).
+_TIME_ZONE: Pattern[str] = re.compile(r"(?P<utc>Z|z|UTC|GMT)|(?P<sign>[+-])(?P<offset>\d{1,2}:\d{2}|\d{4}|\d{1,2})")
 # What can't be a valid time zone, for the error messages: a name with an offset (e.g. GMT+3), more than one time zone (e.g. +01:00 +02:00)
 # and a name or an abbreviation (e.g. CST or America/Chicago).
 _TIME_ZONE_NAME_WITH_OFFSET: Pattern[str] = re.compile(r"[A-Za-z]+[+-]\d")
 _TIME_ZONES: Pattern[str] = re.compile(r"(?:\s*(?:[+-]\d{1,4}(?::\d{2})?|Z|z|UTC|GMT)){2,}\s*")
 _TIME_ZONE_NAME: Pattern[str] = re.compile(r"[A-Za-z][A-Za-z0-9_/+-]*")
+# The time zones at the end of a timestamp without a time of day (e.g. +00:00 in 2024-01-01 +00:00, or Z in 2024-01-01Z), which
+# python-dateutil can't read without a time. An offset with the hours only (e.g. +05) must be after a space, so that the end of a date (e.g.
+# -01 in 2024-13-01) isn't taken for one.
+_TIME_ZONES_AT_THE_END: Pattern[str] = re.compile(r"(?:\s*(?:Z|z|UTC|GMT|[+-]\d{1,2}:\d{2}|[+-]\d{4})|\s+[+-]\d{1,2})+\s*$")
 # The two dates from which python-dateutil takes the parts that a timestamp doesn't have: a part that differs in the two results is missing.
 # Both are in leap years and in months with 31 days, so that any day of the input fits in them (e.g. February 29th without a year).
 _DEFAULT_DATE_1: datetime = datetime(1904, 1, 1)
@@ -81,14 +96,20 @@ _PARSER_INFO: _FourDigitYearParserInfo = _FourDigitYearParserInfo()
 def parse_timestamp(name: str, value: str) -> datetime:
     time_of_day = _TIME_OF_DAY.search(value)
     if time_of_day is None:
-        # Text that python-dateutil can't read gets its error (e.g. Unknown string format), and a date without a time of day gets RP2's.
-        _parse_date_and_time(name, value, value, _DEFAULT_DATE_1)
-        raise RP2ValueError(f"Parameter '{name}' value has no time of day (hours and minutes, e.g. 11:15): {value}")
+        # Text that python-dateutil can't read gets its error (e.g. Unknown string format: foo), and the rest gets RP2's: a date with a time
+        # zone and no time (e.g. 2024-01-01 +00:00), or with a time that RP2 doesn't read (e.g. 2024-01-01 1200Z).
+        _parse_date_and_time(name, value, _TIME_ZONES_AT_THE_END.sub("", value), _DEFAULT_DATE_1)
+        raise RP2ValueError(
+            f"Parameter '{name}' value has no time of day that RP2 reads: write the hours and minutes with a colon (e.g. 11:15), or an ISO "
+            f"8601 time right after a T (e.g. 2020-01-21T11:15, 20200121T1115 or 2020-01-21T11): {value}"
+        )
     am_pm = _AM_PM.match(value, time_of_day.end())
     time_zone_start = am_pm.end() if am_pm is not None else time_of_day.end()
     time_zone = _get_time_zone(name, value, value[time_zone_start:].strip())
     date_and_time = value[:time_zone_start]
     result = _parse_date_and_time(name, value, date_and_time, _DEFAULT_DATE_1)
+    if result.tzinfo is not None:
+        raise RP2ValueError(f"Parameter '{name}' value must have its time zone at the end, right after the time: {value}")
     other_result = _parse_date_and_time(name, value, date_and_time, _DEFAULT_DATE_2)
     missing_parts: List[str] = [
         part
@@ -116,8 +137,16 @@ def _get_time_zone(name: str, value: str, text: str) -> tzinfo:
     if match is not None:
         if match.group("utc"):
             return tz.UTC
-        hours = int(match.group("hours") or match.group("only_hours"))
-        minutes = int(match.group("minutes") or "0")
+        offset: str = match.group("offset")
+        # The hours and minutes of the offset: e.g. 5 and 30 in +05:30, +5:30 and +0530, and 5 and 0 in +05 and +5.
+        if ":" in offset:
+            hours_text, minutes_text = offset.split(":")
+        elif len(offset) == 4:
+            hours_text, minutes_text = offset[:2], offset[2:]
+        else:
+            hours_text, minutes_text = offset, "0"
+        hours: int = int(hours_text)
+        minutes: int = int(minutes_text)
         if hours > 23 or minutes > 59:
             raise RP2ValueError(f"Parameter '{name}' value has an invalid time zone offset '{text}': {value}")
         sign: str = match.group("sign")
@@ -142,17 +171,20 @@ def _get_time_zone(name: str, value: str, text: str) -> tzinfo:
     )
 
 
-# The date and time of a timestamp without its time zone, with the parts that it doesn't have taken from default.
+# The date and time of a timestamp (value), which python-dateutil reads from text (e.g. the timestamp without its time zone), with the parts
+# that it doesn't have taken from default. The result has a time zone if python-dateutil found one in text.
 def _parse_date_and_time(name: str, value: str, text: str, default: datetime) -> datetime:
     try:
-        result: datetime = parse(text, parserinfo=_PARSER_INFO, default=default)
+        return parse(text, parserinfo=_PARSER_INFO, default=default)
     except _TwoDigitYearError as exc:
         raise RP2ValueError(
             f"Parameter '{name}' value has a two-digit year ({exc.year:02d}): write the year with four digits, because the century of a "
             f"two-digit year would depend on the current year: {value}"
         ) from exc
     except Exception as exc:
-        raise RP2ValueError(f"Error parsing parameter '{name}': {str(exc)}") from exc
-    if result.tzinfo is not None:
-        raise RP2ValueError(f"Parameter '{name}' value must have its time zone at the end, right after the time: {value}")
-    return result
+        message: str = str(exc)
+        # python-dateutil's errors end with the text it read: they quote the whole timestamp instead, with its time zone (e.g. hour must be in
+        # 0..23: 2024-01-01T24:00:00Z, not 2024-01-01T24:00:00).
+        if message.endswith(f": {text}"):
+            message = f"{message[:len(message) - len(text)]}{value}"
+        raise RP2ValueError(f"Error parsing parameter '{name}': {message}") from exc
