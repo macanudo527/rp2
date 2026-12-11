@@ -178,7 +178,7 @@ class UnusedBasisAllocator:
             amount=amount,
             timestamp=self.__switch_timestamp,
             account=account,
-            unique_id_prefix=acquired_lot.unique_id,
+            origin=acquired_lot,
             notes=(
                 f"Artificial transaction modeling the allocation of {amount} {acquired_lot.asset} of unused basis to "
                 f"{account.exchange}/{account.holder} at the switch to per-wallet application ({self.__switch_timestamp})."

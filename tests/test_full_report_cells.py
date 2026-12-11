@@ -22,7 +22,7 @@ from pathlib import Path
 from subprocess import CompletedProcess, run
 from typing import Dict, List, NamedTuple, Union
 
-from ods_diff import ReportCell, read_sheet_cells, write_ods_input
+from ods_diff import ReportCell, read_sheet_cells, read_sheet_rows, write_ods_input
 from test_report_input_text import _HEADER_SECTIONS, _IN_HEADER, _INTRA_HEADER, _OUT_HEADER
 
 ROOT_PATH: Path = Path(os.path.dirname(__file__)).parent.absolute()
@@ -146,6 +146,46 @@ class TestFullReportCells(unittest.TestCase):
                 want_texts: List[str] = [want_text]
                 self.assertEqual(got_texts, want_texts)
                 self.assertEqual(lot_cells[0].link_sheet is not None, want_link)
+
+    # C14 of the third review: the lots that RP2 creates in a wallet, from rows without unique id, are named after those rows in the
+    # descriptions of the full report and of the US tax report, with and without -f. Before, they were "/-1". Example: 2 B1 bought on
+    # Coinbase in 2024 (row 3), allocated to Coinbase at the switch, then 1 B1 sent to Kraken (row 12) and sold there (row 7), and 1 B1 sold
+    # on Coinbase (row 8), none with unique id.
+    def test_lots_that_rp2_creates_from_rows_without_unique_id(self) -> None:
+        rows: List[List[Union[str, float]]] = [
+            ["IN"],
+            _IN_HEADER,
+            ["2024-03-01T15:00Z", "Coinbase", "Bob", "", "", "Buy", "B1", 2.0, 100.0, "", "", 0.0, "", ""],
+            ["TABLE END"],
+            ["OUT"],
+            _OUT_HEADER,
+            ["2025-03-01T15:00Z", "Kraken", "Bob", "", "", "Sell", "B1", 1.0, 200.0, 0.0, "", "", "", ""],
+            ["2025-04-01T15:00Z", "Coinbase", "Bob", "", "", "Sell", "B1", 1.0, 200.0, 0.0, "", "", "", ""],
+            ["TABLE END"],
+            ["INTRA"],
+            _INTRA_HEADER,
+            ["2025-02-01T15:00Z", "Coinbase", "Bob", "Kraken", "Bob", "", "B1", 1.0, 150.0, "", 1.0, "", "", ""],
+            ["TABLE END"],
+        ]
+        want_descriptions: List[str] = [
+            r"^1/1: 1\.00000000 of 1\.00000000 B1 in Kraken/Bob \(lot -\d+ of the transfer in row 12 of the B1 input sheet\)$",
+            r"^1/1: 1\.00000000 of 2\.00000000 B1 in Coinbase/Bob \(lot -\d+ of the lot in row 3 of the B1 input sheet\)$",
+        ]
+        for name, arguments in (("lots_created_from_rows_without_id", []), ("lots_created_from_rows_without_id_after_the_start_date", ["-f", "2025-02-15"])):
+            with self.subTest(arguments=arguments):
+                run_result = self._run(name, rows, arguments, "\n[country.us]\ntimezone = UTC\n")
+                self.assertEqual(run_result.returncode, 0, msg=run_result.output)
+                full_report_descriptions: List[str] = sorted(
+                    cells[19].text for cells in read_sheet_cells(run_result.report_path, "B1 Tax") or [] if len(cells) > 19 and cells[19].text.startswith("1/")
+                )
+                us_report_path: Path = run_result.report_path.parent / Path(f"{name}_fifo_tax_report_us.ods")
+                us_report_descriptions: List[str] = sorted(
+                    str(row[10]) for row in read_sheet_rows(us_report_path, "Capital Gains") or [] if len(row) > 10 and row[1] == "B1"
+                )
+                for report, descriptions in (("full report", full_report_descriptions), ("US tax report", us_report_descriptions)):
+                    self.assertEqual(len(descriptions), len(want_descriptions), msg=f"{report}: {descriptions}")
+                    for description, want_description in zip(descriptions, want_descriptions):
+                        self.assertRegex(description, want_description, msg=report)
 
 
 if __name__ == "__main__":

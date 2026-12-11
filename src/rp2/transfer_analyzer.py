@@ -125,7 +125,7 @@ class TransferAnalyzer:
             amount=amount,
             timestamp=transfer_transaction.timestamp,
             account=Account(transfer_transaction.to_exchange, transfer_transaction.to_holder),
-            unique_id_prefix=transfer_transaction.unique_id,
+            origin=transfer_transaction,
             notes=(
                 f"Artificial transaction modeling the reception of {amount} {transfer_transaction.asset} "
                 f"from {transfer_transaction.from_exchange}/{transfer_transaction.from_holder} "
@@ -258,7 +258,7 @@ class TransferAnalyzer:
             # back 1.00000000000008 coins.
             if returned_amount > start_of_cycle.crypto_in:
                 raise RP2ValueError(
-                    f"Transfer {transaction.unique_id} returns {piece.amount} {transaction.asset} to lot {start_of_cycle.unique_id} of "
+                    f"Transfer {transaction.get_name()} returns {piece.amount} {transaction.asset} to lot {start_of_cycle.get_name()} of "
                     f"{to_account.exchange}/{to_account.holder}, which would then hold {returned_amount} {transaction.asset}: more than the "
                     f"{start_of_cycle.crypto_in} {transaction.asset} it was acquired with. The transfers of these coins send more than their "
                     f"wallets hold, by more than RP2's precision (13 decimals): check their amounts. {transaction}"

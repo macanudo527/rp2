@@ -79,7 +79,7 @@ class TestPerWalletAccountingMethod(unittest.TestCase):
             return InTransaction(configuration, timestamp, "B1", "Kraken", "Bob", "Buy", RP2Decimal("100"), RP2Decimal("1"), row=row)
 
         def piece(source_lot: InTransaction) -> InTransaction:
-            return InTransaction.create_derived_lot(source_lot, RP2Decimal("0.5"), arrival, Account("Coinbase", "Bob"), "t1", "")
+            return InTransaction.create_derived_lot(source_lot, RP2Decimal("0.5"), arrival, Account("Coinbase", "Bob"), source_lot, "")
 
         a = lot("2024-03-01T00:00:00+00:00", 7)
         b = lot("2025-01-15T00:00:00+00:00", 3)

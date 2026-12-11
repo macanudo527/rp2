@@ -26,6 +26,7 @@ from unittest.mock import patch
 
 from per_wallet_common import AbstractPerWalletTest, _create_configuration, _In
 
+from rp2.abstract_transaction import AbstractTransaction
 from rp2.account import Account
 from rp2.in_transaction import InTransaction
 from rp2.rp2_decimal import RP2Decimal
@@ -51,9 +52,9 @@ class TestAllocationBasisCheck(AbstractPerWalletTest):
         create_derived_lot = InTransaction.create_derived_lot
 
         def create_derived_lot_before_r19(
-            source_lot: InTransaction, amount: RP2Decimal, timestamp: datetime, account: Account, unique_id_prefix: str, notes: str
+            source_lot: InTransaction, amount: RP2Decimal, timestamp: datetime, account: Account, origin: AbstractTransaction, notes: str
         ) -> InTransaction:
-            lot = create_derived_lot(source_lot, amount, timestamp, account, unique_id_prefix, notes)
+            lot = create_derived_lot(source_lot, amount, timestamp, account, origin, notes)
             return InTransaction(
                 configuration=lot.configuration,
                 timestamp=lot.timestamp.isoformat(),
@@ -71,6 +72,7 @@ class TestAllocationBasisCheck(AbstractPerWalletTest):
                 notes=lot.notes,
                 from_lot=source_lot,
                 cost_basis_timestamp=lot.cost_basis_timestamp.isoformat(),
+                origin=origin,
             )
 
         with patch.object(InTransaction, "create_derived_lot", side_effect=create_derived_lot_before_r19):

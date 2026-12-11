@@ -36,6 +36,7 @@ from ods_diff import ReportCell, read_sheet_cells
 from rp2.account import Account
 from rp2.configuration import Configuration
 from rp2.in_transaction import InTransaction
+from rp2.intra_transaction import IntraTransaction
 from rp2.plugin.country.us import US
 from rp2.rp2_decimal import RP2Decimal
 from rp2.rp2_error import RP2ValueError
@@ -86,11 +87,28 @@ class TestDerivedLotValues(unittest.TestCase):
             unique_id=unique_id,
         )
 
+    # A transfer of 1 unit of B1 from Coinbase to Kraken, in row 11 of the B1 input sheet: the origin of the lots it creates in Kraken.
+    def _transfer(self, unique_id: Optional[str]) -> IntraTransaction:
+        return IntraTransaction(
+            self._configuration,
+            _TRANSFER_TIMESTAMP.isoformat(),
+            "B1",
+            "Coinbase",
+            "Bob",
+            "Kraken",
+            "Bob",
+            RP2Decimal("100"),
+            RP2Decimal("1"),
+            RP2Decimal("1"),
+            row=11,
+            unique_id=unique_id,
+        )
+
     # 0.000000001 units of a lot of 1 unit bought at $0.00001 with a $0.00002 fee cost $0.00000000000001 plus a $0.00000000000002 fee: the
     # derived lot keeps these values, although RP2Decimal sees them as zero.
     def test_tiny_piece_keeps_its_units_and_basis(self) -> None:
         purchase = self._purchase("0.00001", fiat_fee="0.00002")
-        lot = InTransaction.create_derived_lot(purchase, RP2Decimal("0.000000001"), _TRANSFER_TIMESTAMP, _KRAKEN, "t1", "Transfer t1")
+        lot = InTransaction.create_derived_lot(purchase, RP2Decimal("0.000000001"), _TRANSFER_TIMESTAMP, _KRAKEN, self._transfer("t1"), "Transfer t1")
         self.assertEqual(_exact(lot.crypto_in), Decimal("1E-9"))
         self.assertEqual(_exact(lot.fiat_in_no_fee), Decimal("1E-14"))
         self.assertEqual(_exact(lot.fiat_fee), Decimal("2E-14"))
@@ -111,7 +129,7 @@ class TestDerivedLotValues(unittest.TestCase):
     # fiat_in_no_fee. Before, the derived lot recomputed its total as $40 plus no fee.
     def test_stated_total_is_prorated(self) -> None:
         purchase = self._purchase("100", fiat_in_with_fee="101")
-        lot = InTransaction.create_derived_lot(purchase, RP2Decimal("0.4"), _TRANSFER_TIMESTAMP, _KRAKEN, "t1", "")
+        lot = InTransaction.create_derived_lot(purchase, RP2Decimal("0.4"), _TRANSFER_TIMESTAMP, _KRAKEN, self._transfer("t1"), "")
         self.assertEqual(_exact(lot.fiat_in_with_fee), Decimal("40.4"))
         self.assertEqual(_exact(lot.fiat_in_no_fee), Decimal("40"))
         self.assertEqual(_exact(lot.fiat_fee), Decimal("0"))
@@ -129,7 +147,9 @@ class TestDerivedLotValues(unittest.TestCase):
         for spot_price, fiat_fee, fiat_in_with_fee, amounts in cases:
             with self.subTest(spot_price=spot_price, fiat_fee=fiat_fee, fiat_in_with_fee=fiat_in_with_fee, amounts=amounts):
                 purchase = self._purchase(spot_price, fiat_in_with_fee=fiat_in_with_fee, fiat_fee=fiat_fee)
-                lots = [InTransaction.create_derived_lot(purchase, RP2Decimal(amount), _TRANSFER_TIMESTAMP, _KRAKEN, "t1", "") for amount in amounts]
+                lots = [
+                    InTransaction.create_derived_lot(purchase, RP2Decimal(amount), _TRANSFER_TIMESTAMP, _KRAKEN, self._transfer("t1"), "") for amount in amounts
+                ]
                 self.assertEqual(sum((_exact(lot.crypto_in) for lot in lots), Decimal(0)), _exact(purchase.crypto_in))
                 self.assertEqual(sum((_exact(lot.fiat_in_no_fee) for lot in lots), Decimal(0)), _exact(purchase.fiat_in_no_fee))
                 self.assertEqual(sum((_exact(lot.fiat_fee) for lot in lots), Decimal(0)), _exact(purchase.fiat_fee))
@@ -207,7 +227,7 @@ class TestDerivedLotValues(unittest.TestCase):
                 self.assertEqual(len(log.output), 1)
                 self.assertRegex(log.output[0], warning)
                 with self.assertNoLogs(level="WARNING"):
-                    InTransaction.create_derived_lot(purchase, RP2Decimal("0.5"), _TRANSFER_TIMESTAMP, _KRAKEN, "t1", "")
+                    InTransaction.create_derived_lot(purchase, RP2Decimal("0.5"), _TRANSFER_TIMESTAMP, _KRAKEN, self._transfer("t1"), "")
 
     # An error names the wallet and the instant of the derived lot, and the lot that it comes from (its unique id, wallet and input row).
     # Example: 1.5 units of a lot of 1 unit.
@@ -216,16 +236,16 @@ class TestDerivedLotValues(unittest.TestCase):
         for amount, error in (("1.5", "Parameter 'amount' has value 1.5, more than the 1 B1 of the lot"), ("0", "Parameter 'amount' has zero value")):
             with self.subTest(amount=amount):
                 with self.assertRaises(RP2ValueError) as raised:
-                    InTransaction.create_derived_lot(purchase, RP2Decimal(amount), _TRANSFER_TIMESTAMP, _KRAKEN, "t1", "")
+                    InTransaction.create_derived_lot(purchase, RP2Decimal(amount), _TRANSFER_TIMESTAMP, _KRAKEN, self._transfer("t1"), "")
                 self.assertEqual(
                     raised.exception.message,
                     f"B1: cannot create a lot of {amount} B1 in Kraken/Bob at 2025-02-01 15:00:00+00:00 from lot i1 of Coinbase/Bob "
                     f"(row 3 of the B1 input sheet): {error}",
                 )
         # A derived lot is named by its own unique id and wallet, and the row of the input lot it comes from.
-        moved = InTransaction.create_derived_lot(purchase, RP2Decimal("1"), _TRANSFER_TIMESTAMP, _KRAKEN, "t1", "")
+        moved = InTransaction.create_derived_lot(purchase, RP2Decimal("1"), _TRANSFER_TIMESTAMP, _KRAKEN, self._transfer("t1"), "")
         with self.assertRaises(RP2ValueError) as raised:
-            InTransaction.create_derived_lot(moved, RP2Decimal("2"), _TRANSFER_TIMESTAMP, Account("BlockFi", "Bob"), "t2", "")
+            InTransaction.create_derived_lot(moved, RP2Decimal("2"), _TRANSFER_TIMESTAMP, Account("BlockFi", "Bob"), self._transfer("t2"), "")
         self.assertEqual(
             raised.exception.message,
             f"B1: cannot create a lot of 2 B1 in BlockFi/Bob at 2025-02-01 15:00:00+00:00 from lot {moved.unique_id} of Kraken/Bob "
@@ -233,11 +253,24 @@ class TestDerivedLotValues(unittest.TestCase):
         )
         # A lot without unique id is named by its wallet and input row.
         with self.assertRaises(RP2ValueError) as raised:
-            InTransaction.create_derived_lot(self._purchase("100", unique_id=None), RP2Decimal("2"), _TRANSFER_TIMESTAMP, _KRAKEN, "t1", "")
+            InTransaction.create_derived_lot(self._purchase("100", unique_id=None), RP2Decimal("2"), _TRANSFER_TIMESTAMP, _KRAKEN, self._transfer("t1"), "")
         self.assertEqual(
             raised.exception.message,
             "B1: cannot create a lot of 2 B1 in Kraken/Bob at 2025-02-01 15:00:00+00:00 from lot of Coinbase/Bob (row 3 of the B1 input "
             "sheet): Parameter 'amount' has value 2, more than the 1 B1 of the lot",
+        )
+        # A lot created by a transfer without unique id is named after the transfer's row (C14 of the third review): before, it was "lot /-4
+        # of Kraken/Bob".
+        moved_by_transfer_without_id = InTransaction.create_derived_lot(purchase, RP2Decimal("1"), _TRANSFER_TIMESTAMP, _KRAKEN, self._transfer(None), "")
+        with self.assertRaises(RP2ValueError) as raised:
+            InTransaction.create_derived_lot(
+                moved_by_transfer_without_id, RP2Decimal("2"), _TRANSFER_TIMESTAMP, Account("BlockFi", "Bob"), self._transfer("t2"), ""
+            )
+        self.assertEqual(
+            raised.exception.message,
+            f"B1: cannot create a lot of 2 B1 in BlockFi/Bob at 2025-02-01 15:00:00+00:00 from lot {moved_by_transfer_without_id.row} of the "
+            "transfer in row 11 of the B1 input sheet, in Kraken/Bob (from row 3 of the B1 input sheet): Parameter 'amount' has value 2, more "
+            "than the 1 B1 of the lot",
         )
 
 

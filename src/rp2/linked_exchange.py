@@ -304,6 +304,9 @@ def _copy_out_transaction(out_transaction: OutTransaction, note: str, fiat_excha
         exchange_out_unique_id=out_transaction.exchange_link.unique_id if out_transaction.exchange_link else None,
         withholding=out_transaction.withholding.name if out_transaction.withholding else None,
         fiat_exchange_costs=fiat_exchange_costs,
+        # The copy of the crypto fee of a purchase is named after the purchase, like the original (see OutTransaction.get_name()). It's the
+        # purchase that the parser read: the replacements of the purchase have the same row and unique id.
+        crypto_fee_of=out_transaction.crypto_fee_of,
     )
 
 

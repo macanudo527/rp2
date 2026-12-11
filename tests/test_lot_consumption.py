@@ -433,6 +433,16 @@ class TestLotConsumption(AbstractPerWalletTest):
         universal = compute_tax(configuration, self._create_accounting_engine(None), self._create_input_data(configuration, transactions))
         no_pairings: List[_Pairing] = []
         self.assertEqual(_pairings(universal), no_pairings)
+        # Without unique ids, the transfer and the lot are named by their rows (C14 of the third review): before, the error said "Transfer
+        # returns 1.00000000000012 B1 to lot of Coinbase/Bob". The rows are the positions in the list of transactions.
+        transactions_without_ids: List[object] = [
+            transaction._replace(unique_id="") if isinstance(transaction, (_In, _Intra)) else transaction for transaction in transactions
+        ]
+        with self.assertRaisesRegex(
+            RP2ValueError,
+            r"^Transfer row 4 of the B1 input sheet returns 1\.00000000000012 B1 to lot row 1 of the B1 input sheet of Coinbase/Bob, which would",
+        ):
+            compute_tax_per_wallet(configuration, self._create_accounting_engine(None), self._create_input_data(configuration, transactions_without_ids))
 
     # When the lots are in different wallets, per-wallet application can only take the lots of the wallet that sells or sends, so the
     # results differ from universal application, which takes from any wallet.

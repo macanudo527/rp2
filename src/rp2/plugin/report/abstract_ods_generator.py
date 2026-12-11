@@ -21,7 +21,7 @@ import ezodf
 
 from rp2.abstract_country import AbstractCountry
 from rp2.abstract_report_generator import AbstractReportGenerator
-from rp2.abstract_transaction import AbstractTransaction
+from rp2.abstract_transaction import AbstractTransaction, TransactionNameTexts
 from rp2.accounting_engine import get_accounting_method_years
 from rp2.computed_data import ComputedData
 from rp2.configuration import MAX_DATE, MIN_DATE, Configuration
@@ -301,7 +301,8 @@ class AbstractODSGenerator(AbstractReportGenerator):
     # RP2 (an artificial lot), which has no row in the input: reports identify such coins by their original lot (the input purchase they come
     # from, see InTransaction.original_lot), and the description adds the wallet and the id of the wallet's lot. The amounts stay those of the
     # wallet's lot. Example: buy 2 coins on Coinbase (lot i1), send them to Kraken (Kraken's lot t1/-1) and sell 1 of them there: the sale's
-    # lot is i1, described as "1/1: 1.00000000 of 2.00000000 B1 in Kraken/Bob (lot t1/-1)".
+    # lot is i1, described as "1/1: 1.00000000 of 2.00000000 B1 in Kraken/Bob (lot t1/-1)". If the transfer has no unique id, the wallet's lot
+    # is named after the transfer's row in the input (see InTransaction.get_name()): "(lot -1 of the transfer in row 11 of the B1 input sheet)".
     @staticmethod
     def _get_acquired_lot_description(gain_loss_set: GainLossSet, gain_loss: GainLoss) -> str:
         acquired_lot = gain_loss.acquired_lot
@@ -311,5 +312,16 @@ class AbstractODSGenerator(AbstractReportGenerator):
         number_of_fractions = gain_loss_set.get_acquired_lot_number_of_fractions(acquired_lot)
         result = f"{fraction}/{number_of_fractions}: {gain_loss.crypto_amount:.8f} of {acquired_lot.crypto_balance_change:.8f} {gain_loss.asset}"
         if acquired_lot is not acquired_lot.original_lot:
-            result += f" in {acquired_lot.exchange}/{acquired_lot.holder} (lot {acquired_lot.unique_id})"
+            result += f" in {acquired_lot.exchange}/{acquired_lot.holder} (lot {acquired_lot.get_name(AbstractODSGenerator._get_transaction_name_texts())})"
         return result
+
+    # The texts with which reports name the transactions that have no unique id (see AbstractTransaction.get_name()), in the language of the
+    # report. Example: row 3 of the B1 input sheet.
+    @staticmethod
+    def _get_transaction_name_texts() -> TransactionNameTexts:
+        return TransactionNameTexts(
+            input_row=_("row {} of the {} input sheet"),
+            crypto_fee=_("crypto fee of {}"),
+            lot_of_transfer=_("{} of the transfer in {}"),
+            lot_of_lot=_("{} of the lot in {}"),
+        )

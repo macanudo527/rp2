@@ -16,7 +16,7 @@ from datetime import datetime
 from typing import Callable, Dict, List, NamedTuple, Optional
 
 from rp2.abstract_entry import AbstractEntry
-from rp2.abstract_transaction import AbstractTransaction
+from rp2.abstract_transaction import ENGLISH_NAME_TEXTS, AbstractTransaction, TransactionNameTexts
 from rp2.account import Account
 from rp2.configuration import Configuration
 from rp2.entry_types import ExchangeLink, TransactionType, WithholdingPurpose
@@ -51,17 +51,18 @@ class InTransaction(AbstractTransaction):  # pylint: disable=too-many-public-met
     #   state a total that differs from that sum (with a warning), and universal application uses that total as cost basis. Example: 0.4
     #   units of a lot of 1 unit bought for $100, with a stated total of $101, cost $40.40;
     # - the acquisition date of the original lot (cost_basis_timestamp), which determines the holding period and the order of FIFO.
-    # Its from_lot is source_lot and its unique id is <unique_id_prefix>/<artificial id>. Errors name the wallet, the instant, source_lot and
-    # the row of the input that it comes from (see _get_lot_description()).
+    # Its from_lot is source_lot, its origin is the transaction that creates it (the transfer that brings the units to the wallet, or source_lot
+    # for the allocation at the switch), and its unique id is <unique id of origin>/<artificial id> (e.g. t1/-1). Errors name the wallet, the
+    # instant, source_lot and the row of the input that it comes from (see _get_lot_description()).
     @classmethod
     def create_derived_lot(
-        cls, source_lot: "InTransaction", amount: RP2Decimal, timestamp: datetime, account: Account, unique_id_prefix: str, notes: str
+        cls, source_lot: "InTransaction", amount: RP2Decimal, timestamp: datetime, account: Account, origin: AbstractTransaction, notes: str
     ) -> "InTransaction":
         cls.type_check("source_lot", source_lot)
         if not isinstance(timestamp, datetime):
             raise RP2TypeError(f"Parameter 'timestamp' is not of type datetime: {timestamp}")
         Account.type_check("account", account)
-        Configuration.type_check_string("unique_id_prefix", unique_id_prefix)
+        AbstractTransaction.type_check("origin", origin)
         Configuration.type_check_string("notes", notes)
         configuration: Configuration = source_lot.configuration
         try:
@@ -83,10 +84,11 @@ class InTransaction(AbstractTransaction):  # pylint: disable=too-many-public-met
                 fiat_in_with_fee=source_lot.fiat_in_with_fee * fraction,
                 fiat_fee=source_lot.fiat_fee * fraction,
                 row=artificial_id,
-                unique_id=f"{unique_id_prefix}/{artificial_id}",
+                unique_id=f"{origin.unique_id}/{artificial_id}",
                 notes=notes,
                 from_lot=source_lot,
                 cost_basis_timestamp=source_lot.cost_basis_timestamp.isoformat(),
+                origin=origin,
             )
         except RP2Error as exc:
             raise type(exc)(
@@ -116,6 +118,7 @@ class InTransaction(AbstractTransaction):  # pylint: disable=too-many-public-met
         exchange_out_asset: Optional[str] = None,
         exchange_out_unique_id: Optional[str] = None,
         withholding: Optional[str] = None,
+        origin: Optional[AbstractTransaction] = None,
     ) -> None:
         super().__init__(configuration, timestamp, asset, transaction_type, spot_price, row, unique_id, notes)
 
@@ -145,6 +148,11 @@ class InTransaction(AbstractTransaction):  # pylint: disable=too-many-public-met
         # describes where the funds go to (after the transfer), in every lot they come from, input lots included (see to_lots below).
         self.__from_lot: Optional[InTransaction] = InTransaction.type_check("from_lot", from_lot) if from_lot is not None else None
         self.__to_lots: Dict[Account, List[InTransaction]] = {}
+        # The transaction that creates a derived lot (see create_derived_lot()): the transfer that brings its units to the wallet, or the lot
+        # that the allocation at the switch takes them from. None for the lots of the input. It names the lot (see get_name()).
+        if origin is not None and not isinstance(origin, AbstractTransaction):
+            raise RP2TypeError(f"Parameter 'origin' is not of type AbstractTransaction: {origin}")
+        self.__origin: Optional[AbstractTransaction] = origin
 
         # This field is also used only in the artificial InTransactions created for transfers in the per-wallet application model. For
         # each wallet these units were in before, it holds the lot they were part of there (a map from wallet -> InTransaction): when
@@ -398,6 +406,23 @@ class InTransaction(AbstractTransaction):  # pylint: disable=too-many-public-met
     def originates_from(self) -> Dict[Account, "InTransaction"]:
         return self.__originates_from
 
+    # The transaction that created this lot, if RP2 created it (see create_derived_lot()): the transfer that brought its units to its wallet,
+    # or the lot it was allocated from at the switch. None for the lots of the input.
+    @property
+    def origin(self) -> Optional[AbstractTransaction]:
+        return self.__origin
+
+    # A lot that RP2 created (see create_derived_lot()) is named by its unique id, which starts with the one of its origin (e.g. t1/-1 for a lot
+    # created by transfer t1, i1/-5 for a piece of lot i1 allocated at the switch). If its origin has no unique id, it's named by its number
+    # and the row of its origin in the input (C14 of the third review of eprbell/rp2#155): e.g. -1 of the transfer in row 11 of the B1 input
+    # sheet, or -5 of the lot in row 3 of the B1 input sheet. Before, these were /-1 and /-5. The lots of the input are named by their unique
+    # id or row (see AbstractTransaction.get_name()).
+    def get_name(self, texts: TransactionNameTexts = ENGLISH_NAME_TEXTS) -> str:
+        if self.__origin is None or self.__origin.unique_id:
+            return super().get_name(texts)
+        text: str = texts.lot_of_lot if isinstance(self.__origin, InTransaction) else texts.lot_of_transfer
+        return text.format(self.row, self.__origin.get_name(texts))
+
     # The lot this lot originates from via transfers or allocations (itself, if it's not artificial).
     @property
     def original_lot(self) -> "InTransaction":
@@ -421,10 +446,14 @@ class InTransaction(AbstractTransaction):  # pylint: disable=too-many-public-met
 
 # A lot as error messages name it, so that the user can find it in the input: its unique id, its wallet and the row of the input sheet of
 # the input lot it comes from (the lot itself, if it's an input lot). Examples: "lot i1 of Coinbase/Bob (row 3 of the B1 input sheet)" and,
-# for a lot created by transfer t1, "lot t1/-4 of Kraken/Bob (from row 3 of the B1 input sheet)".
+# for a lot created by transfer t1, "lot t1/-4 of Kraken/Bob (from row 3 of the B1 input sheet)". A lot created by a transfer without unique
+# id is named after the transfer's row (see get_name()): "lot -4 of the transfer in row 11 of the B1 input sheet, in Kraken/Bob (from row 3
+# of the B1 input sheet)". Before, it was "lot /-4 of Kraken/Bob".
 def _get_lot_description(lot: InTransaction) -> str:
-    unique_id: str = f" {lot.unique_id}" if lot.unique_id else ""
     row: str = f"row {lot.original_lot.row} of the {lot.asset} input sheet"
     if lot.from_lot is not None:
         row = f"from {row}"
+    if lot.origin is not None and not lot.origin.unique_id:
+        return f"lot {lot.get_name()}, in {lot.exchange}/{lot.holder} ({row})"
+    unique_id: str = f" {lot.unique_id}" if lot.unique_id else ""
     return f"lot{unique_id} of {lot.exchange}/{lot.holder} ({row})"

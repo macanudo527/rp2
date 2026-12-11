@@ -183,27 +183,26 @@ def _create_and_process_transaction(
         notes: str = f"{transaction.notes}; " if transaction.notes else ""
         notes = f"{notes}{get_crypto_fee_note(transaction.crypto_fee, transaction.asset)}"
 
-        unfiltered_transaction_sets[EntrySetType.IN].add_entry(
-            InTransaction(
-                configuration=configuration,
-                timestamp=f"{transaction.timestamp}",
-                asset=transaction.asset,
-                exchange=transaction.exchange,
-                holder=transaction.holder,
-                transaction_type=transaction.transaction_type.value,
-                spot_price=transaction.spot_price,
-                crypto_in=transaction.crypto_in,
-                crypto_fee=None,
-                fiat_in_no_fee=transaction.fiat_in_no_fee,
-                fiat_in_with_fee=transaction.fiat_in_with_fee,
-                fiat_fee=transaction.fiat_fee,
-                row=internal_id,
-                unique_id=transaction.unique_id,
-                notes=notes,
-                exchange_out_asset=transaction.exchange_link.asset if transaction.exchange_link else None,
-                exchange_out_unique_id=transaction.exchange_link.unique_id if transaction.exchange_link else None,
-            )
+        purchase: InTransaction = InTransaction(
+            configuration=configuration,
+            timestamp=f"{transaction.timestamp}",
+            asset=transaction.asset,
+            exchange=transaction.exchange,
+            holder=transaction.holder,
+            transaction_type=transaction.transaction_type.value,
+            spot_price=transaction.spot_price,
+            crypto_in=transaction.crypto_in,
+            crypto_fee=None,
+            fiat_in_no_fee=transaction.fiat_in_no_fee,
+            fiat_in_with_fee=transaction.fiat_in_with_fee,
+            fiat_fee=transaction.fiat_fee,
+            row=internal_id,
+            unique_id=transaction.unique_id,
+            notes=notes,
+            exchange_out_asset=transaction.exchange_link.asset if transaction.exchange_link else None,
+            exchange_out_unique_id=transaction.exchange_link.unique_id if transaction.exchange_link else None,
         )
+        unfiltered_transaction_sets[EntrySetType.IN].add_entry(purchase)
         artificial_transaction_list.append(
             OutTransaction(
                 configuration=configuration,
@@ -226,6 +225,8 @@ def _create_and_process_transaction(
                 exchange_out_asset=transaction.exchange_link.asset if transaction.exchange_link else None,
                 exchange_out_unique_id=transaction.exchange_link.unique_id if transaction.exchange_link else None,
                 withholding=transaction.withholding.value if transaction.withholding else None,
+                # The purchase, which names this out-transaction if it has no unique id (see OutTransaction.get_name()).
+                crypto_fee_of=purchase,
             )
         )
     else:

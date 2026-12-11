@@ -14,16 +14,17 @@
 
 from typing import Callable, List, Optional
 
-from rp2.abstract_transaction import AbstractTransaction
+from rp2.abstract_transaction import ENGLISH_NAME_TEXTS, AbstractTransaction, TransactionNameTexts
 from rp2.configuration import Configuration
 from rp2.entry_types import ExchangeLink, TransactionType, WithholdingPurpose
+from rp2.in_transaction import InTransaction
 from rp2.logger import LOGGER
 from rp2.rp2_decimal import FIAT_DECIMAL_MASK, ZERO, RP2Decimal
 from rp2.rp2_error import RP2TypeError, RP2ValueError
 
 
 # pylint: disable=too-many-branches
-class OutTransaction(AbstractTransaction):
+class OutTransaction(AbstractTransaction):  # pylint: disable=too-many-public-methods
     def __init__(
         self,
         configuration: Configuration,
@@ -45,11 +46,15 @@ class OutTransaction(AbstractTransaction):
         exchange_out_unique_id: Optional[str] = None,
         withholding: Optional[str] = None,
         fiat_exchange_costs: Optional[RP2Decimal] = None,
+        crypto_fee_of: Optional[InTransaction] = None,
     ) -> None:
         super().__init__(configuration, timestamp, asset, transaction_type, spot_price, row, unique_id, notes)
 
         self.__exchange: str = configuration.type_check_exchange("exchange", exchange)
         self.__holder: str = configuration.type_check_holder("holder", holder)
+        # The purchase whose crypto fee this out-transaction models, if the input parser created it for that (see ods_parser.py). It names the
+        # out-transaction (see get_name()).
+        self.__crypto_fee_of: Optional[InTransaction] = InTransaction.type_check("crypto_fee_of", crypto_fee_of) if crypto_fee_of is not None else None
         self.__crypto_out_no_fee: RP2Decimal
         self.__crypto_fee: RP2Decimal
         self.__fiat_out_with_fee: RP2Decimal
@@ -215,6 +220,20 @@ class OutTransaction(AbstractTransaction):
     @property
     def withholding(self) -> Optional[WithholdingPurpose]:
         return self.__withholding
+
+    # The purchase whose crypto fee this out-transaction models, if the input parser created it for that (see ods_parser.py), else None.
+    @property
+    def crypto_fee_of(self) -> Optional[InTransaction]:
+        return self.__crypto_fee_of
+
+    # The out-transaction that the input parser creates for the crypto fee of a purchase has the unique id of the purchase, which names it, as
+    # in RP2 1.7.2. If the purchase has no unique id, it's named after the purchase's row (C14 of the third review of eprbell/rp2#155): e.g.
+    # crypto fee of row 3 of the B1 input sheet. Before, it had no name. The out-transactions of the input are named by their unique id or row
+    # (see AbstractTransaction.get_name()).
+    def get_name(self, texts: TransactionNameTexts = ENGLISH_NAME_TEXTS) -> str:
+        if self.__crypto_fee_of is None or self.unique_id:
+            return super().get_name(texts)
+        return texts.crypto_fee.format(self.__crypto_fee_of.get_name(texts))
 
     @property
     def crypto_out_no_fee(self) -> RP2Decimal:
