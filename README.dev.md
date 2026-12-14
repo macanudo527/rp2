@@ -330,7 +330,7 @@ Accounting method plugins are discovered by RP2 at runtime and they must adhere 
     ```
     def lot_candidates_order(self) -> AcquiredLotCandidatesOrder:
     ```
-  * write the body of the method: it should return either `AcquiredLotCandidatesOrder.OLDER_TO_NEWER` or `AcquiredLotCandidatesOrder.NEWER_TO_OLDER`, depending on whether the desired chronological order is ascending or descending.
+  * write the body of the method: it should return either `AcquiredLotCandidatesOrder.OLDER_TO_NEWER` or `AcquiredLotCandidatesOrder.NEWER_TO_OLDER`, depending on whether the desired chronological order is ascending or descending. With `OLDER_TO_NEWER` (as in FIFO) the lots that have no coins left are always the oldest ones, and each search for a lot starts after them. With `NEWER_TO_OLDER` each search goes through the newest lots that have no coins left, so on long histories a feature-based method is faster: the built-in LIFO is one (see [lifo.py](src/rp2/plugin/accounting_method/lifo.py)). Per-wallet application uses the built-in LIFO in place of a `NEWER_TO_OLDER` plugin (see [per_wallet_accounting_method.py](src/rp2/per_wallet_accounting_method.py)).
 
 * For feature-based accounting methods:
   * import the following (plus any other RP2 or Python package you might need):

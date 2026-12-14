@@ -300,8 +300,14 @@ class AbstractChronologicalAccountingMethod(AbstractAccountingMethod):
             elif lot_candidates.get_partial_amount(acquired_lot) > ZERO:
                 acquired_lot_amount = lot_candidates.get_partial_amount(acquired_lot)
             else:
-                # The acquired lot has zero partial amount, so we can advance our start offset
-                lot_candidates.set_from_index(lot_candidates.from_index + 1)
+                # The acquired lot has no coins left: it's skipped. If it's the first lot of the candidates (at from_index), the candidates can
+                # start after it, since a lot never gets coins back. With OLDER_TO_NEWER (FIFO) the exhausted lots are always the first ones, so
+                # each one moves from_index. With NEWER_TO_OLDER they can be anywhere: e.g. with lots 1, 2 and 3 (oldest first), after lot 3 is
+                # used up the next search meets it first, while lot 1 is still at from_index with its coins. Before (R39 of the third review of
+                # eprbell/rp2#155, also in RP2 1.7.2), every exhausted lot moved from_index, so lot 1 was left out of the candidates and RP2
+                # stopped when it was needed.
+                if acquired_lot is lot_candidates.acquired_lot_list[lot_candidates.from_index]:
+                    lot_candidates.set_from_index(lot_candidates.from_index + 1)
                 continue
 
             selected_acquired_lot_amount = acquired_lot_amount
