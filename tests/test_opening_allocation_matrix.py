@@ -652,7 +652,10 @@ class TestOpeningAllocationMatrix(AbstractPerWalletTest):
                     Configuration(str(path), US())
 
         # Wallet balances that don't match the unused lots mean the input is inconsistent: the totals are checked before the allocation, and
-        # the allocator stops if the lots run out before every wallet is filled.
+        # the allocator stops if the lots run out before every wallet is filled, or if units are left when every wallet is full (C07 of the
+        # third review: before, they were left out of the allocation, without a message or with an internal error of the basis check). With
+        # amounts of up to 13 decimals, the allocator stops only if it's called directly with balances that don't match: the error then has no
+        # explanation (see test_allocation_precision.py for the explanation of amounts with more decimals).
         configuration = _create_configuration()
         lot = InTransaction(configuration, _day(1), "B1", "Coinbase", "Bob", "Buy", RP2Decimal("110"), RP2Decimal("10"), row=1, unique_id="1")
         unused_lots = [UnusedLot(lot, RP2Decimal("10"))]
@@ -664,6 +667,16 @@ class TestOpeningAllocationMatrix(AbstractPerWalletTest):
                 configuration, "B1", _SWITCH, unused_lots, {_COINBASE: RP2Decimal("10"), _KRAKEN: RP2Decimal("5")}, AccountingMethodFIFO(), [_COINBASE, _KRAKEN]
             )
             with self.assertRaisesRegex(RP2ValueError, "Unused lots are insufficient to cover the balance of Kraken/Bob"):
+                allocator.allocate()
+        with self.subTest(name="unused lots left when every wallet is full"):
+            allocator = UnusedBasisAllocator(
+                configuration, "B1", _SWITCH, unused_lots, {_COINBASE: RP2Decimal("4"), _KRAKEN: RP2Decimal("5")}, AccountingMethodFIFO(), [_COINBASE, _KRAKEN]
+            )
+            with self.assertRaisesRegex(
+                RP2ValueError,
+                "^B1: at the switch to per-wallet application \\(2025-01-01 00:00:00\\+00:00\\), 1 B1 of the unused lots, with a cost basis of 110, are "
+                "left after every wallet is full$",
+            ):
                 allocator.allocate()
 
 

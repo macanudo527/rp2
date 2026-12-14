@@ -18,16 +18,21 @@
 # - failed the allocation, with more units in the wallets than in the lots ("Unused lots are insufficient to cover the balance of ...");
 # - or silently left units and basis unallocated, with fewer.
 # Now such a difference stops the computation at the check, with the difference in the error, and a remainder of a lot below the precision
-# is allocated with the last piece of the lot. The examples need amounts with more than 13 decimals, which only the Python API accepts (the
-# input parser reads 11): RP2 doesn't support more than its 13 decimals, and these tests check that it stops clearly when they matter.
+# is allocated with the last piece of the lot. C07 of the third review: units of the unused lots that are left when every wallet is full stop
+# the computation too (see test_units_left_after_every_wallet_is_full()). The examples need amounts with more than 13 decimals, which only the
+# Python API accepts (the input parser reads 11): RP2 doesn't support more than its 13 decimals, and these tests check that it stops clearly
+# when they matter.
 
+import re
 import unittest
 from decimal import Decimal
-from typing import List
+from typing import List, Optional
 
-from per_wallet_common import AbstractPerWalletTest, _create_configuration, _In, _Out
+from per_wallet_common import _COINBASE, _UTC, AbstractPerWalletTest, _allocation_config, _create_configuration, _In, _Intra, _Out
 
+from rp2.account import Account
 from rp2.computed_data import ComputedData
+from rp2.per_wallet_configuration import PerWalletConfiguration
 from rp2.rp2_decimal import RP2Decimal
 from rp2.rp2_error import RP2ValueError
 from rp2.tax_engine import compute_tax_per_wallet
@@ -42,8 +47,8 @@ def _exact(value: RP2Decimal) -> Decimal:
 
 
 class TestAllocationPrecision(AbstractPerWalletTest):
-    def _compute(self, transactions: List[object]) -> ComputedData:
-        configuration = _create_configuration()
+    def _compute(self, transactions: List[object], per_wallet_configuration: Optional[PerWalletConfiguration] = _UTC) -> ComputedData:
+        configuration = _create_configuration(per_wallet_configuration)
         return compute_tax_per_wallet(configuration, self._create_accounting_engine(None), self._create_input_data(configuration, transactions))
 
     # The examples of the review, with 10 lots of 1 coin bought in 2024 for $100 each:
@@ -96,6 +101,45 @@ class TestAllocationPrecision(AbstractPerWalletTest):
         self.assertEqual(_exact(allocation.unused_crypto), Decimal("5"))
         self.assertEqual(_exact(allocation.allocated_crypto), Decimal("5"))
         self.assertEqual(_exact(allocation.allocated_cost_basis), _exact(allocation.unused_cost_basis))
+
+    # C07 of the third review of eprbell/rp2#155: units of the unused lots can be left when every wallet is full, even though the totals match
+    # at the switch, because a wallet counts as full when what it still needs is zero at 13 decimals. The review's example: 8 lots of 1 coin,
+    # bought on Coinbase/Bob in January 2024 for $100 each, and a lot of 0.00000000000032 coins bought last, at $0.01 or $1 per coin. Transfers
+    # of 1.00000000000004 coins leave as many in each of the 8 wallets of the test configuration. At the switch, each wallet gets a lot of 1
+    # coin and is full, because it still needs only 0.00000000000004 coins, and the lot of 0.00000000000032 coins is left for no wallet.
+    # Before:
+    # - at $0.01, its units and its $0.0000000000000032 of basis were left out without a message;
+    # - at $1, the basis check stopped with "Internal error: ... cost basis of 800, but the unused lots have 800.00000000000032".
+    # Now both stop with an input error that names a wallet with more than 13 decimals. The same happens with 8 lots of 0.99999999999996
+    # coins and transfers of 1 coin: each wallet gets a lot and still needs 0.00000000000004 coins. The error then names a lot, because no
+    # wallet has more than 13 decimals (before, the basis check stopped with the internal error).
+    def test_units_left_after_every_wallet_is_full(self) -> None:
+        wallets = tuple(Account(exchange, holder) for exchange in ("BlockFi", "Coinbase", "Coinbase Pro", "Kraken") for holder in ("Bob", "Alice"))
+        wallets_with_more_decimals = ("1", "1.00000000000004", "BlockFi/Bob holds 1.00000000000004 B1")
+        lots_with_more_decimals = ("0.99999999999996", "1", "0.99999999999996 B1 of lot i1 are unused")
+        # Each case: the amount of each of the 8 lots bought at $100 per coin, the amount that each wallet holds at the switch, the price of the
+        # last lot, the cost basis that is left and the example of the error.
+        for (lot_amount, wallet_amount, example), price, cost_basis_left in (
+            (wallets_with_more_decimals, "0.01", "0.0000000000000032"),
+            (wallets_with_more_decimals, "1", "0.00000000000032"),
+            (lots_with_more_decimals, "1", "0.00000000000032"),
+        ):
+            lots: List[object] = [_In(f"i{day}", f"2024-01-0{day}T00:00:00+00:00", "Coinbase", "Buy", "100", lot_amount) for day in range(1, 9)]
+            last_lot = _In("i9", "2024-01-09T00:00:00+00:00", "Coinbase", "Buy", price, "0.00000000000032")
+            # Coinbase/Bob keeps wallet_amount and sends as much to each of the other wallets.
+            transfers: List[object] = [
+                _Intra(f"t{day}", f"2024-02-0{day}T00:00:00+00:00", "Coinbase", wallet.exchange, "100", wallet_amount, wallet_amount, to_holder=wallet.holder)
+                for day, wallet in enumerate((wallet for wallet in wallets if wallet != _COINBASE), start=1)
+            ]
+            transactions: List[object] = [*lots, last_lot, *transfers, _PURCHASE_AFTER_THE_SWITCH]
+            error = re.escape(
+                "B1: at the switch to per-wallet application (2025-01-01 00:00:00+00:00), 0.00000000000032 B1 of the unused lots, with a cost "
+                f"basis of {cost_basis_left}, are left after every wallet is full: the input has amounts with more than 13 decimals, which RP2 "
+                f"doesn't support (e.g. {example}). A wallet counts as full when what it still needs is zero at 13 decimals, and the parts that "
+                "are never filled add up to the units left. Round the amounts of the input to 13 decimals"
+            )
+            with self.subTest(example=example, price=price), self.assertRaisesRegex(RP2ValueError, f"{error}$"):
+                self._compute(transactions, _allocation_config(wallets))
 
 
 if __name__ == "__main__":

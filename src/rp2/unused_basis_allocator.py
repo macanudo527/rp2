@@ -13,7 +13,8 @@
 # limitations under the License.
 
 from datetime import datetime
-from typing import Dict, List, Optional
+from decimal import Decimal
+from typing import Dict, List, NoReturn, Optional
 
 from rp2.abstract_accounting_method import AbstractAccountingMethod, LotSortKey
 from rp2.account import Account
@@ -22,7 +23,7 @@ from rp2.in_transaction import InTransaction
 from rp2.logger import LOGGER
 from rp2.opening_allocation import OpeningAllocation, UnusedLot
 from rp2.per_wallet_policy import get_per_wallet_policy
-from rp2.rp2_decimal import ZERO, RP2Decimal
+from rp2.rp2_decimal import CRYPTO_DECIMAL_MASK, CRYPTO_DECIMALS, ZERO, RP2Decimal
 from rp2.rp2_error import RP2RuntimeError, RP2TypeError, RP2ValueError
 
 
@@ -132,7 +133,8 @@ class UnusedBasisAllocator:
     # several lots). Units are compared with RP2Decimal's precision (13 decimals), like the check of the total units at the switch (see
     # tax_engine._check_balances_match_unused_lots()): a remainder of a lot smaller than that goes with the piece just taken from the lot, so
     # that every unused unit, and its basis, is allocated. Example: a wallet that holds 4.99999999999997 coins and an unused lot of 5 coins
-    # (amounts with more than 13 decimals can differ that little): the wallet gets the 5 coins, which are the same at RP2's precision.
+    # (amounts with more than 13 decimals can differ that little): the wallet gets the 5 coins, which are the same at RP2's precision. Units
+    # that are left when every wallet is full stop the computation (see _raise_units_left()).
     def _fill_wallets(self, wallet_order: List[Account], sorted_unused_lots: List[UnusedLot]) -> List[InTransaction]:
         result: List[InTransaction] = []
         lot_index = 0
@@ -151,7 +153,46 @@ class UnusedBasisAllocator:
                 if lot_amount_left == ZERO:
                     lot_index += 1
                     lot_amount_left = sorted_unused_lots[lot_index].amount if lot_index < len(sorted_unused_lots) else ZERO
+        if lot_index < len(sorted_unused_lots):
+            # What is left of the current lot, and the following lots.
+            units_left = [UnusedLot(sorted_unused_lots[lot_index].acquired_lot, lot_amount_left), *sorted_unused_lots[lot_index + 1 :]]
+            self._raise_units_left(wallet_order, sorted_unused_lots, units_left)
         return result
+
+    # Every wallet is full, but the unused lots still have units (units_left: the remainder of a lot and the lots after it): they would be left
+    # out of the allocation, with their basis. The check of the totals at the switch (see tax_engine._check_balances_match_unused_lots()) doesn't
+    # prevent it when the input has amounts with more than 13 decimals, which only the Python API accepts (the input parser reads 11): a wallet
+    # counts as full when what it still needs is zero at RP2's precision, and the parts that are never filled can add up to more than that.
+    # Example: 8 wallets hold 1.00000000000004 coins each, and the unused lots are 8 lots of 1 coin plus 1 lot of 0.00000000000032 coins,
+    # bought last. The totals match (8.00000000000032 coins), but each wallet gets a lot of 1 coin and is full, because it still needs only
+    # 0.00000000000004 coins: the lot of 0.00000000000032 coins is left for no wallet. Before (C07 of the third review of eprbell/rp2#155), its
+    # units and basis were left out without a message, or, with a basis of 0.0000000000001 or more, the basis check stopped with an internal
+    # error (see _check_allocated_basis()). Now it's an input error. The error names a wallet balance, or else an unused amount, with more than
+    # 13 decimals: e.g. "BlockFi/Bob holds 1.00000000000004 B1". Without one (the allocator was called with more unused units than the wallets
+    # hold, which the check of the totals prevents), the error has no explanation.
+    def _raise_units_left(self, wallet_order: List[Account], sorted_unused_lots: List[UnusedLot], units_left: List[UnusedLot]) -> NoReturn:
+        amount = RP2Decimal(sum((unused_lot.amount for unused_lot in units_left), ZERO))
+        cost_basis = RP2Decimal(sum((unused_lot.cost_basis for unused_lot in units_left), ZERO))
+        examples = [
+            f"{_account_sort_key(account)} holds {self.__account_2_balance[account].normalize():f} {self.__asset}"
+            for account in wallet_order
+            if _has_more_decimals_than_rp2(self.__account_2_balance[account])
+        ] + [
+            f"{unused_lot.amount.normalize():f} {self.__asset} of lot {unused_lot.acquired_lot.get_name()} are unused"
+            for unused_lot in sorted_unused_lots
+            if _has_more_decimals_than_rp2(unused_lot.amount)
+        ]
+        explanation = (
+            f": the input has amounts with more than {CRYPTO_DECIMALS} decimals, which RP2 doesn't support (e.g. {examples[0]}). A wallet counts as "
+            f"full when what it still needs is zero at {CRYPTO_DECIMALS} decimals, and the parts that are never filled add up to the units left. "
+            f"Round the amounts of the input to {CRYPTO_DECIMALS} decimals"
+            if examples
+            else ""
+        )
+        raise RP2ValueError(
+            f"{self.__asset}: at the switch to per-wallet application ({self.__switch_timestamp}), {amount.normalize():f} {self.__asset} of the "
+            f"unused lots, with a cost basis of {cost_basis.normalize():f}, are left after every wallet is full{explanation}"
+        )
 
     # The allocated lot pieces must have the cost basis of the unused lots, at RP2's precision (13 decimals), like their units (see
     # tax_engine._check_balances_match_unused_lots()): matching units don't prove that the basis matches. Each piece gets its share of the
@@ -189,3 +230,10 @@ class UnusedBasisAllocator:
 # Accounts are displayed and sorted as <exchange>/<holder>, the same format used in the configuration file.
 def _account_sort_key(account: Account) -> str:
     return f"{account.exchange}/{account.holder}"
+
+
+# Whether an amount has more decimals than RP2's precision (13): e.g. 1.00000000000004 has 14. RP2Decimal compares values rounded to 13
+# decimals, so the comparison is between plain decimals.
+def _has_more_decimals_than_rp2(amount: RP2Decimal) -> bool:
+    exact_amount = Decimal(amount)
+    return exact_amount != exact_amount.quantize(CRYPTO_DECIMAL_MASK)
