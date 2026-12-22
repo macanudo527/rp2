@@ -147,13 +147,24 @@ class BalanceSet:
                 to_account = Account(intra_transaction.to_exchange, intra_transaction.to_holder)
                 sent_balances[from_account] = sent_balances.get(from_account, ZERO) + intra_transaction.crypto_sent
                 received_balances[to_account] = received_balances.get(to_account, ZERO) + intra_transaction.crypto_received
+                # The sending wallet must hold what it sends, also when it sends to itself (the same exchange and holder): so its balance is
+                # checked before the received units arrive. Example: a wallet that holds 1 coin and sends 5 to itself with a fee of 0.01 (it
+                # receives 4.99) goes negative (-4), like a transfer of 5 to another wallet. Before (C05 of the third review of
+                # eprbell/rp2#155), only the net change of a transfer to the same wallet (-0.01) was checked: universal application accepted
+                # it and disposed of the fee, while per-wallet application rejected it, because the wallet's lots don't have the 5 coins.
                 final_balances[from_account] = final_balances.get(from_account, ZERO) - intra_transaction.crypto_sent
-                final_balances[to_account] = final_balances.get(to_account, ZERO) + intra_transaction.crypto_received
                 if final_balances[from_account] < ZERO and not configuration.allow_negative_balances:
+                    same_wallet_note = (
+                        f" (a transfer to the same wallet, which must hold the {intra_transaction.crypto_sent.normalize():f} {intra_transaction.asset} "
+                        f"it sends, although it receives {intra_transaction.crypto_received.normalize():f} back)"
+                        if from_account == to_account
+                        else ""
+                    )
                     raise RP2ValueError(
                         f'{intra_transaction.asset} balance of account "{from_account.exchange}" (holder "{from_account.holder}") went negative '
-                        f"({final_balances[from_account]}) on the following transaction: {intra_transaction}"
+                        f"({final_balances[from_account]}) on the following transaction{same_wallet_note}: {intra_transaction}"
                     )
+                final_balances[to_account] = final_balances.get(to_account, ZERO) + intra_transaction.crypto_received
 
             # Balances for sold and gifted currency. The units that leave the wallet are crypto_out_with_fee, the amount that the gain/loss
             # computation takes from the lots: the input can state it, also when it differs from crypto_out_no_fee + crypto_fee (with a
