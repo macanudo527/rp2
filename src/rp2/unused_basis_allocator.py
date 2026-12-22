@@ -133,17 +133,18 @@ class UnusedBasisAllocator:
     # several lots). Units are compared with RP2Decimal's precision (13 decimals), like the check of the total units at the switch (see
     # tax_engine._check_balances_match_unused_lots()): a remainder of a lot smaller than that goes with the piece just taken from the lot, so
     # that every unused unit, and its basis, is allocated. Example: a wallet that holds 4.99999999999997 coins and an unused lot of 5 coins
-    # (amounts with more than 13 decimals can differ that little): the wallet gets the 5 coins, which are the same at RP2's precision. Units
-    # that are left when every wallet is full stop the computation (see _raise_units_left()).
+    # (amounts with more than 13 decimals can differ that little): the wallet gets the 5 coins, which are the same at RP2's precision. Lots
+    # that run out before every wallet is full, or units that are left when every wallet is full, stop the computation (see
+    # _raise_lots_run_out() and _raise_units_left()).
     def _fill_wallets(self, wallet_order: List[Account], sorted_unused_lots: List[UnusedLot]) -> List[InTransaction]:
         result: List[InTransaction] = []
         lot_index = 0
         lot_amount_left = sorted_unused_lots[0].amount if sorted_unused_lots else ZERO
-        for account in wallet_order:
+        for wallet_index, account in enumerate(wallet_order):
             balance_left = self.__account_2_balance[account]
             while balance_left > ZERO:
                 if lot_index >= len(sorted_unused_lots):
-                    raise RP2ValueError(f"Unused lots are insufficient to cover the balance of {_account_sort_key(account)} at {self.__switch_timestamp}")
+                    self._raise_lots_run_out(wallet_order, sorted_unused_lots, wallet_index, balance_left)
                 piece_amount = min(balance_left, lot_amount_left)
                 if lot_amount_left - piece_amount == ZERO:
                     piece_amount = lot_amount_left
@@ -167,12 +168,49 @@ class UnusedBasisAllocator:
     # bought last. The totals match (8.00000000000032 coins), but each wallet gets a lot of 1 coin and is full, because it still needs only
     # 0.00000000000004 coins: the lot of 0.00000000000032 coins is left for no wallet. Before (C07 of the third review of eprbell/rp2#155), its
     # units and basis were left out without a message, or, with a basis of 0.0000000000001 or more, the basis check stopped with an internal
-    # error (see _check_allocated_basis()). Now it's an input error. The error names a wallet balance, or else an unused amount, with more than
-    # 13 decimals: e.g. "BlockFi/Bob holds 1.00000000000004 B1". Without one (the allocator was called with more unused units than the wallets
-    # hold, which the check of the totals prevents), the error has no explanation.
+    # error (see _check_allocated_basis()). Now it's an input error, with the explanation of _get_precision_explanation().
     def _raise_units_left(self, wallet_order: List[Account], sorted_unused_lots: List[UnusedLot], units_left: List[UnusedLot]) -> NoReturn:
         amount = RP2Decimal(sum((unused_lot.amount for unused_lot in units_left), ZERO))
         cost_basis = RP2Decimal(sum((unused_lot.cost_basis for unused_lot in units_left), ZERO))
+        explanation = self._get_precision_explanation(
+            wallet_order,
+            sorted_unused_lots,
+            f"A wallet counts as full when what it still needs is zero at {CRYPTO_DECIMALS} decimals, and the parts that are never filled add up to "
+            "the units left",
+        )
+        raise RP2ValueError(
+            f"{self.__asset}: at the switch to per-wallet application ({self.__switch_timestamp}), {amount.normalize():f} {self.__asset} of the "
+            f"unused lots, with a cost basis of {cost_basis.normalize():f}, are left after every wallet is full{explanation}"
+        )
+
+    # The opposite of _raise_units_left(): the unused lots run out before every wallet is full. The wallet at wallet_index still needs
+    # balance_left, and the wallets after it in the order need all they hold: these units would get no lot, and no basis. The check of the
+    # totals at the switch doesn't prevent it either when the input has amounts with more than 13 decimals: when what is left of a lot is zero
+    # at RP2's precision, it goes to the wallet that takes the rest of the lot (see _fill_wallets()), and these parts can add up to more than
+    # that. Example: 8 lots of 1.00000000000004 coins, 7 wallets that hold 1 coin each and 1 wallet, last in the order, that holds
+    # 1.00000000000032 coins. The totals match (8.00000000000032 coins), but each of the 7 wallets takes a whole lot, 0.00000000000004 coins
+    # more than it holds, and the last wallet gets the last lot and still needs 0.00000000000028 coins. The error shows these units and the
+    # first wallet left short, with the explanation of _get_precision_explanation(). Before, it said only "Unused lots are insufficient to
+    # cover the balance of Kraken/Alice at 2025-01-01 00:00:00+00:00", although the totals matched.
+    def _raise_lots_run_out(self, wallet_order: List[Account], sorted_unused_lots: List[UnusedLot], wallet_index: int, balance_left: RP2Decimal) -> NoReturn:
+        amount = balance_left + RP2Decimal(sum((self.__account_2_balance[account] for account in wallet_order[wallet_index + 1 :]), ZERO))
+        explanation = self._get_precision_explanation(
+            wallet_order,
+            sorted_unused_lots,
+            f"When what is left of a lot is zero at {CRYPTO_DECIMALS} decimals, it goes to the wallet that takes the rest of the lot, and these "
+            "parts add up to the units that get no lot",
+        )
+        raise RP2ValueError(
+            f"{self.__asset}: at the switch to per-wallet application ({self.__switch_timestamp}), the unused lots run out before every wallet is "
+            f"full, and {amount.normalize():f} {self.__asset} that the wallets hold, starting with {_account_sort_key(wallet_order[wallet_index])}, "
+            f"get no lot{explanation}"
+        )
+
+    # The explanation of an allocation error caused by amounts with more than 13 decimals (see _raise_units_left() and _raise_lots_run_out()):
+    # an example of such an amount, a wallet balance or else an unused amount (e.g. "BlockFi/Bob holds 1.00000000000004 B1"), how it causes the
+    # error (mechanism) and how to fix the input. Empty if there's no such amount: then the allocator was called with wallet balances that don't
+    # match the unused lots, which the check of the totals at the switch prevents (see tax_engine._check_balances_match_unused_lots()).
+    def _get_precision_explanation(self, wallet_order: List[Account], sorted_unused_lots: List[UnusedLot], mechanism: str) -> str:
         examples = [
             f"{_account_sort_key(account)} holds {self.__account_2_balance[account].normalize():f} {self.__asset}"
             for account in wallet_order
@@ -182,16 +220,11 @@ class UnusedBasisAllocator:
             for unused_lot in sorted_unused_lots
             if _has_more_decimals_than_rp2(unused_lot.amount)
         ]
-        explanation = (
-            f": the input has amounts with more than {CRYPTO_DECIMALS} decimals, which RP2 doesn't support (e.g. {examples[0]}). A wallet counts as "
-            f"full when what it still needs is zero at {CRYPTO_DECIMALS} decimals, and the parts that are never filled add up to the units left. "
-            f"Round the amounts of the input to {CRYPTO_DECIMALS} decimals"
-            if examples
-            else ""
-        )
-        raise RP2ValueError(
-            f"{self.__asset}: at the switch to per-wallet application ({self.__switch_timestamp}), {amount.normalize():f} {self.__asset} of the "
-            f"unused lots, with a cost basis of {cost_basis.normalize():f}, are left after every wallet is full{explanation}"
+        if not examples:
+            return ""
+        return (
+            f": the input has amounts with more than {CRYPTO_DECIMALS} decimals, which RP2 doesn't support (e.g. {examples[0]}). {mechanism}. Round "
+            f"the amounts of the input to {CRYPTO_DECIMALS} decimals"
         )
 
     # The allocated lot pieces must have the cost basis of the unused lots, at RP2's precision (13 decimals), like their units (see

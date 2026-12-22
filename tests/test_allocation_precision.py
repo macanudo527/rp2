@@ -19,9 +19,10 @@
 # - or silently left units and basis unallocated, with fewer.
 # Now such a difference stops the computation at the check, with the difference in the error, and a remainder of a lot below the precision
 # is allocated with the last piece of the lot. C07 of the third review: units of the unused lots that are left when every wallet is full stop
-# the computation too (see test_units_left_after_every_wallet_is_full()). The examples need amounts with more than 13 decimals, which only the
-# Python API accepts (the input parser reads 11): RP2 doesn't support more than its 13 decimals, and these tests check that it stops clearly
-# when they matter.
+# the computation too (see test_units_left_after_every_wallet_is_full()), and lots that run out before every wallet is full stop it with an
+# error that says why (see test_lots_run_out_before_every_wallet_is_full()). The examples need amounts with more than 13 decimals, which only
+# the Python API accepts (the input parser reads 11): RP2 doesn't support more than its 13 decimals, and these tests check that it stops
+# clearly when they matter.
 
 import re
 import unittest
@@ -39,6 +40,19 @@ from rp2.tax_engine import compute_tax_per_wallet
 
 # A purchase in 2025, so that the computation reaches the switch.
 _PURCHASE_AFTER_THE_SWITCH: _In = _In("i99", "2025-02-01T00:00:00+00:00", "Coinbase", "Buy", "100", "1")
+
+# The 8 wallets of the test configuration, in the order in which the tests of the units at the switch fill them.
+_WALLETS = tuple(Account(exchange, holder) for exchange in ("BlockFi", "Coinbase", "Coinbase Pro", "Kraken") for holder in ("Bob", "Alice"))
+
+
+# 8 lots bought on Coinbase/Bob in January 2024 for $100 per coin (i1 to i8), and transfers in February 2024 from Coinbase/Bob to the other
+# wallets of _WALLETS: each one gets wallet_amount, and the last one (Kraken/Alice) last_wallet_amount if given. Coinbase/Bob keeps the rest.
+def _lots_and_transfers(lot_amount: str, wallet_amount: str, last_wallet_amount: Optional[str] = None) -> List[object]:
+    result: List[object] = [_In(f"i{day}", f"2024-01-0{day}T00:00:00+00:00", "Coinbase", "Buy", "100", lot_amount) for day in range(1, 9)]
+    for day, wallet in enumerate((wallet for wallet in _WALLETS if wallet != _COINBASE), start=1):
+        amount = last_wallet_amount if last_wallet_amount and wallet == _WALLETS[-1] else wallet_amount
+        result.append(_Intra(f"t{day}", f"2024-02-0{day}T00:00:00+00:00", "Coinbase", wallet.exchange, "100", amount, amount, to_holder=wallet.holder))
+    return result
 
 
 # The exact value of a decimal: RP2Decimal compares values rounded to 13 decimals.
@@ -114,7 +128,6 @@ class TestAllocationPrecision(AbstractPerWalletTest):
     # coins and transfers of 1 coin: each wallet gets a lot and still needs 0.00000000000004 coins. The error then names a lot, because no
     # wallet has more than 13 decimals (before, the basis check stopped with the internal error).
     def test_units_left_after_every_wallet_is_full(self) -> None:
-        wallets = tuple(Account(exchange, holder) for exchange in ("BlockFi", "Coinbase", "Coinbase Pro", "Kraken") for holder in ("Bob", "Alice"))
         wallets_with_more_decimals = ("1", "1.00000000000004", "BlockFi/Bob holds 1.00000000000004 B1")
         lots_with_more_decimals = ("0.99999999999996", "1", "0.99999999999996 B1 of lot i1 are unused")
         # Each case: the amount of each of the 8 lots bought at $100 per coin, the amount that each wallet holds at the switch, the price of the
@@ -124,14 +137,8 @@ class TestAllocationPrecision(AbstractPerWalletTest):
             (wallets_with_more_decimals, "1", "0.00000000000032"),
             (lots_with_more_decimals, "1", "0.00000000000032"),
         ):
-            lots: List[object] = [_In(f"i{day}", f"2024-01-0{day}T00:00:00+00:00", "Coinbase", "Buy", "100", lot_amount) for day in range(1, 9)]
             last_lot = _In("i9", "2024-01-09T00:00:00+00:00", "Coinbase", "Buy", price, "0.00000000000032")
-            # Coinbase/Bob keeps wallet_amount and sends as much to each of the other wallets.
-            transfers: List[object] = [
-                _Intra(f"t{day}", f"2024-02-0{day}T00:00:00+00:00", "Coinbase", wallet.exchange, "100", wallet_amount, wallet_amount, to_holder=wallet.holder)
-                for day, wallet in enumerate((wallet for wallet in wallets if wallet != _COINBASE), start=1)
-            ]
-            transactions: List[object] = [*lots, last_lot, *transfers, _PURCHASE_AFTER_THE_SWITCH]
+            transactions: List[object] = [*_lots_and_transfers(lot_amount, wallet_amount), last_lot, _PURCHASE_AFTER_THE_SWITCH]
             error = re.escape(
                 "B1: at the switch to per-wallet application (2025-01-01 00:00:00+00:00), 0.00000000000032 B1 of the unused lots, with a cost "
                 f"basis of {cost_basis_left}, are left after every wallet is full: the input has amounts with more than 13 decimals, which RP2 "
@@ -139,7 +146,33 @@ class TestAllocationPrecision(AbstractPerWalletTest):
                 "are never filled add up to the units left. Round the amounts of the input to 13 decimals"
             )
             with self.subTest(example=example, price=price), self.assertRaisesRegex(RP2ValueError, f"{error}$"):
-                self._compute(transactions, _allocation_config(wallets))
+                self._compute(transactions, _allocation_config(_WALLETS))
+
+    # The opposite: the unused lots run out before every wallet is full, even though the totals match at the switch, because when what is left
+    # of a lot is zero at 13 decimals, it goes to the wallet that takes the rest of the lot. Two examples, with 8 lots bought on Coinbase/Bob
+    # in January 2024 for $100 per coin, and transfers that leave the last wallet of the order, Kraken/Alice, with 0.00000000000028 coins more
+    # than the lot it gets:
+    # - lots of 1.00000000000004 coins, wallets of 1 coin, and Kraken/Alice with 1.00000000000032 coins;
+    # - lots of 1 coin, wallets of 0.99999999999996 coins, and Kraken/Alice with 1.00000000000028 coins.
+    # Each of the first 7 wallets takes a whole lot, 0.00000000000004 coins more than it holds, and Kraken/Alice gets the last lot and still
+    # needs 0.00000000000028 coins. Before, the error didn't say how many units got no lot, nor why: "Unused lots are insufficient to cover
+    # the balance of Kraken/Alice at 2025-01-01 00:00:00+00:00".
+    def test_lots_run_out_before_every_wallet_is_full(self) -> None:
+        # Each case: the amount of each lot, the amount that each wallet but Kraken/Alice holds at the switch, the amount that Kraken/Alice
+        # holds and the example of the error.
+        for lot_amount, wallet_amount, last_wallet_amount, example in (
+            ("1.00000000000004", "1", "1.00000000000032", "Kraken/Alice holds 1.00000000000032 B1"),
+            ("1", "0.99999999999996", "1.00000000000028", "BlockFi/Bob holds 0.99999999999996 B1"),
+        ):
+            transactions: List[object] = [*_lots_and_transfers(lot_amount, wallet_amount, last_wallet_amount), _PURCHASE_AFTER_THE_SWITCH]
+            error = re.escape(
+                "B1: at the switch to per-wallet application (2025-01-01 00:00:00+00:00), the unused lots run out before every wallet is full, and "
+                "0.00000000000028 B1 that the wallets hold, starting with Kraken/Alice, get no lot: the input has amounts with more than 13 "
+                f"decimals, which RP2 doesn't support (e.g. {example}). When what is left of a lot is zero at 13 decimals, it goes to the wallet "
+                "that takes the rest of the lot, and these parts add up to the units that get no lot. Round the amounts of the input to 13 decimals"
+            )
+            with self.subTest(example=example), self.assertRaisesRegex(RP2ValueError, f"{error}$"):
+                self._compute(transactions, _allocation_config(_WALLETS))
 
 
 if __name__ == "__main__":

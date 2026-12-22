@@ -666,7 +666,11 @@ class TestOpeningAllocationMatrix(AbstractPerWalletTest):
             allocator = UnusedBasisAllocator(
                 configuration, "B1", _SWITCH, unused_lots, {_COINBASE: RP2Decimal("10"), _KRAKEN: RP2Decimal("5")}, AccountingMethodFIFO(), [_COINBASE, _KRAKEN]
             )
-            with self.assertRaisesRegex(RP2ValueError, "Unused lots are insufficient to cover the balance of Kraken/Bob"):
+            with self.assertRaisesRegex(
+                RP2ValueError,
+                "^B1: at the switch to per-wallet application \\(2025-01-01 00:00:00\\+00:00\\), the unused lots run out before every wallet is full, "
+                "and 5 B1 that the wallets hold, starting with Kraken/Bob, get no lot$",
+            ):
                 allocator.allocate()
         with self.subTest(name="unused lots left when every wallet is full"):
             allocator = UnusedBasisAllocator(
