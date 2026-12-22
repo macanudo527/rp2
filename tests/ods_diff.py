@@ -187,15 +187,22 @@ def _get_xml_text(element: ElementTree.Element) -> str:
     return "".join(parts)
 
 
-# Every cell of an ODS file that has a formula or text, read from the XML of the file (not with ezodf, which writes the reports). The text of
-# a cell is its paragraphs, one per line. Example: a note "=1+1" written as text is ODSCell("B1 In-Out", "P4", None, "=1+1"), the same note
-# written as a formula is ODSCell("B1 In-Out", "P4", "=1+1", "").
-def read_cells(file_path: Path) -> List[ODSCell]:
+# A sheet of an ODS file: its name and its cells that have a formula or text (see read_cells()).
+class ODSSheet(NamedTuple):
+    name: str
+    cells: List[ODSCell]
+
+
+# Every sheet of an ODS file, in the order of the file, with its cells (see read_cells()). Unlike read_cells(), it tells apart two sheets
+# with the same name: e.g. the two B 1 Tax sheets of a full report with the assets B 1 and B'1 before REP-3 of the third review of
+# eprbell/rp2#155.
+def read_sheets(file_path: Path) -> List[ODSSheet]:
     with zipfile.ZipFile(file_path) as ods_file:
         content: ElementTree.Element = ElementTree.fromstring(ods_file.read("content.xml"))
-    result: List[ODSCell] = []
+    result: List[ODSSheet] = []
     for table in content.iter(f"{{{_TABLE_NAMESPACE}}}table"):
         sheet: str = table.get(f"{{{_TABLE_NAMESPACE}}}name", "")
+        cells: List[ODSCell] = []
         row_number: int = 1
         for row in table.iter(f"{{{_TABLE_NAMESPACE}}}table-row"):
             column_index: int = 0
@@ -203,10 +210,18 @@ def read_cells(file_path: Path) -> List[ODSCell]:
                 formula: Optional[str] = cell.get(f"{{{_TABLE_NAMESPACE}}}formula")
                 text: str = "\n".join(_get_xml_text(paragraph) for paragraph in cell.iter(f"{{{_TEXT_NAMESPACE}}}p"))
                 if formula is not None or text:
-                    result.append(ODSCell(sheet, f"{_get_column_name(column_index)}{row_number}", formula, text))
+                    cells.append(ODSCell(sheet, f"{_get_column_name(column_index)}{row_number}", formula, text))
                 column_index += int(cell.get(f"{{{_TABLE_NAMESPACE}}}number-columns-repeated", "1"))
             row_number += int(row.get(f"{{{_TABLE_NAMESPACE}}}number-rows-repeated", "1"))
+        result.append(ODSSheet(sheet, cells))
     return result
+
+
+# Every cell of an ODS file that has a formula or text, read from the XML of the file (not with ezodf, which writes the reports). The text of
+# a cell is its paragraphs, one per line. Example: a note "=1+1" written as text is ODSCell("B1 In-Out", "P4", None, "=1+1"), the same note
+# written as a formula is ODSCell("B1 In-Out", "P4", "=1+1", "").
+def read_cells(file_path: Path) -> List[ODSCell]:
+    return [cell for sheet in read_sheets(file_path) for cell in sheet.cells]
 
 
 # Enters prices in the Input sheet of an Open Positions report, like a user: the price cell of each asset of asset_2_price that still has

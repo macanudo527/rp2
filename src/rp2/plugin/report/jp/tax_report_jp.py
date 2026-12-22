@@ -29,7 +29,14 @@ from rp2.intra_transaction import IntraTransaction
 from rp2.localization import _
 from rp2.logger import create_logger
 from rp2.out_transaction import OutTransaction
-from rp2.plugin.report.abstract_ods_generator import AbstractODSGenerator, Formula, get_sheet_name, get_sheet_reference
+from rp2.plugin.report.abstract_ods_generator import (
+    AbstractODSGenerator,
+    Formula,
+    check_unique_sheet_names,
+    get_asset_sheet_labels,
+    get_sheet_name,
+    get_sheet_reference,
+)
 from rp2.rp2_decimal import ZERO, RP2Decimal
 from rp2.rp2_error import RP2RuntimeError, RP2TypeError
 from rp2.transaction_set import TransactionSet
@@ -83,6 +90,8 @@ class Generator(AbstractODSGenerator):
         super().__init__()
         self.__year_row_offset: Dict[int, int] = {}
         self.__number_of_summaries: int = 0
+        # The label of each asset in the names of its sheets (see get_asset_sheet_labels()): generate() gives each report a new map.
+        self.__asset_2_sheet_label: Dict[str, str] = {}
 
     def generate(
         self,
@@ -120,15 +129,19 @@ class Generator(AbstractODSGenerator):
         asset: str
         computed_data: ComputedData
 
-        for asset, computed_data in asset_to_computed_data.items():
+        for asset in asset_to_computed_data:
             if not isinstance(asset, str):
                 raise RP2TypeError(f"Parameter 'asset' has non-string value {asset}")
+        # The label of each asset in the names of its sheets, unique in the report (see get_asset_sheet_labels()).
+        self.__asset_2_sheet_label = get_asset_sheet_labels(asset_to_computed_data)
+        for computed_data in asset_to_computed_data.values():
             ComputedData.type_check("computed_data", computed_data)
             self.__generate_asset(computed_data, output_file)
 
         del output_file.sheets[self.ASSET_TEMPLATE_SHEET]
         del output_file.sheets[self.SUMMARY_TEMPLATE_SHEET]
 
+        check_unique_sheet_names(output_file)
         output_file.save()
         LOGGER.info("Plugin '%s' output: %s", __name__, Path(output_file.docname).resolve())
 
@@ -154,9 +167,10 @@ class Generator(AbstractODSGenerator):
         sheet_name[f"F{row + 1}"].style_name = "transactions_yen"
         sheet_name[f"G{row + 1}"].style_name = "transactions_right_end"
 
-    @staticmethod
-    def get_tax_sheet_name(asset: str, year: int) -> str:
-        return get_sheet_name(_("{}_{}").format(asset, year))
+    # The name of the sheet of an asset and a year, with the label of the asset (see get_asset_sheet_labels()): e.g. B 1_2024, or B 1 (2)_2024
+    # for B'1 if the report also has B 1.
+    def get_tax_sheet_name(self, asset: str, year: int) -> str:
+        return get_sheet_name(_("{}_{}").format(self.__asset_2_sheet_label[asset], year))
 
     @staticmethod
     def get_summary_sheet_name(year: int) -> str:

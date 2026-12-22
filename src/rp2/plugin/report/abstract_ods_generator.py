@@ -15,7 +15,7 @@
 import os
 from datetime import date
 from pathlib import Path
-from typing import Any, Dict, List, NamedTuple, Optional, Set
+from typing import Any, Dict, Iterable, List, NamedTuple, Optional, Set
 
 import ezodf
 
@@ -48,6 +48,47 @@ def get_sheet_name(name: str) -> str:
     for character in "\t\r'\"":
         name = name.replace(character, " ")
     return name.strip()
+
+
+# The label of each asset in the names of its sheets, unique in a report: its sheet name (see get_sheet_name()), unless an asset that comes
+# before it in sorted order has the same sheet name: then its sheet name with the first number from 2 that no other label has, e.g. " (2)".
+# Labels are compared ignoring case, as LibreOffice compares sheet names. Sorting the assets gives the same labels at every run. Example: B 1,
+# B"1 and B'1 (in sorted order) all have the sheet name B 1, so they are labeled B 1, B 1 (2) and B 1 (3), and their sheets in the full
+# report are B 1 In-Out, B 1 (2) In-Out and B 1 (3) In-Out (and the Tax sheets); B1 and b1 are labeled B1 and b1 (2). Before (REP-3 of the
+# third review of eprbell/rp2#155), the sheets of these assets had the same names, as in RP2 1.7.2, and the links and formulas that named
+# them reached only one of them.
+def get_asset_sheet_labels(assets: Iterable[str]) -> Dict[str, str]:
+    result: Dict[str, str] = {}
+    taken_labels: Set[str] = set()
+    # First, each asset whose sheet name no asset before it has keeps it: e.g. an asset named B 1 (2) keeps its name, and B'1 doesn't take it.
+    numbered_assets: List[str] = []
+    for asset in sorted(set(assets)):
+        sheet_name: str = get_sheet_name(asset)
+        if sheet_name.casefold() in taken_labels:
+            numbered_assets.append(asset)
+        else:
+            taken_labels.add(sheet_name.casefold())
+            result[asset] = sheet_name
+    # Then the other assets get numbers.
+    for asset in numbered_assets:
+        number: int = 2
+        label: str = f"{get_sheet_name(asset)} ({number})"
+        while label.casefold() in taken_labels:
+            number += 1
+            label = f"{get_sheet_name(asset)} ({number})"
+        taken_labels.add(label.casefold())
+        result[asset] = label
+    return result
+
+
+# The sheet names of a report must be unique, ignoring case (see get_asset_sheet_labels()): RP2 stops instead of saving a report whose links
+# and formulas could reach the wrong sheet.
+def check_unique_sheet_names(output_file: Any) -> None:
+    sheet_names: List[str] = [f"{name}" for name in output_file.sheets.names()]
+    casefolded_names: List[str] = [name.casefold() for name in sheet_names]
+    duplicate_names: List[str] = sorted({name for name in sheet_names if casefolded_names.count(name.casefold()) > 1})
+    if duplicate_names:
+        raise RP2RuntimeError(f"Internal error: the report {Path(output_file.docname).name} has more than one sheet named {', '.join(duplicate_names)}")
 
 
 # Text in a formula: in double quotes, with each double quote of the text doubled. Example: the ID buy"id;1 is "buy""id;1".

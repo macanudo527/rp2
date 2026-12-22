@@ -43,7 +43,7 @@ The rp2_full_report.ods output file is a comprehensive, ODS-format report contai
 This report makes it possible to follow step-by-step the process RP2 uses to produce results and verify them. It contains:
 * a Legend sheet containing accounting method information and the meaning of each column and keyword
 * a Summary sheet containing total short/long term capital gains per year, per cryptocurrency. Here follows an example of this sheet: ![RP2 full report summary example](images/rp2_full_report_output_summary.png)
-* two sheets per cryptocurrency:
+* two sheets per cryptocurrency, named after it. ezodf, which writes the reports, replaces quotes, tabs and carriage returns with spaces in sheet names, and LibreOffice compares sheet names ignoring case: if two cryptocurrencies of the report would have sheets with the same name, the one that comes later in sorted order (by character code) has a number in the names of its sheets, e.g. with `B 1` and `B'1` the sheets of `B 1` are *B 1 In-Out* and *B 1 Tax*, and those of `B'1` *B 1 (2) In-Out* and *B 1 (2) Tax*:
   * *cryptocurrency* In-Out: full transaction history for the given *cryptocurrency*, organized by direction (In, Out, Intra). Taxable events are shown in blue, with taxable amount in yellow. The *In* table has a *Sent/Sold* column showing which lots have been fully or partially sold (in purple). Timestamps are homogenized (in the user input spreadsheet they may have different formats), transactions are sorted by time and some running sums are computed. Here follows an example of this sheet: ![RP2 full report in-out example](images/rp2_full_report_output_in_out.png)
   * *cryptocurrency* Tax: full tax computation details for the given *cryptocurrency*: long/short capital gains, cost bases, balances, average price, in/out lot relationships and fractions. In this sheet, blue refers to taxable events and outgoing (sold, donated, etc.) transactions, purple refers to cost basis and incoming (purchased, received) transactions and yellow refers to taxable amount. The Intra-Flow Detail table shows the mapping between taxable event fractions and in-transaction fractions. Here follows an example of this sheet: ![RP2 full report tax example](images/rp2_full_report_output_tax.png)
 
@@ -116,7 +116,7 @@ And an example of the Interest sheet:
 This is a Ireland-specific tax-advisor-friendly report that can be understood by tax professionals (not necessarily specializing in crypto). It follows the same format as the [US variant](#tax-report-us-advisor-friendly-report).
 
 ### Tax Report JP: NTA-friendly Report
-This is a Japan-specific report: tax_report_jp.ods output file contains a legend sheet, a summary sheet for every year, and a calculation sheet per asset and year.
+This is a Japan-specific report: tax_report_jp.ods output file contains a legend sheet, a summary sheet for every year, and a calculation sheet per asset and year, named after the asset and the year (e.g. *B1_2024*). Assets of the report that would have sheets with the same name have a number, as in the [full report](#rp2-full-report-transparent-computation): e.g. *B 1_2024* for `B 1` and *B 1 (2)_2024* for `B'1`.
 
 The NTA (National Tax Agency) provides an excel spreadsheet for calculating the total average of each crypto asset per year. This report generates a similar report and can be optionally submitted with an individual's taxes or provided to the NTA if requested.
 

@@ -33,7 +33,7 @@ from rp2.intra_transaction import IntraTransaction
 from rp2.localization import _
 from rp2.logger import create_logger
 from rp2.out_transaction import OutTransaction
-from rp2.plugin.report.abstract_ods_generator import AbstractODSGenerator, get_row_hyperlink, get_sheet_name
+from rp2.plugin.report.abstract_ods_generator import AbstractODSGenerator, check_unique_sheet_names, get_asset_sheet_labels, get_row_hyperlink, get_sheet_name
 from rp2.rp2_decimal import ZERO, RP2Decimal
 from rp2.rp2_error import RP2TypeError
 from rp2.transaction_set import TransactionSet
@@ -73,6 +73,8 @@ class Generator(AbstractODSGenerator):
     # date filter leaves out of the In-Out sheet to the row of another asset's (or another report's) transaction.
     __in_out_sheet_transaction_2_row: Dict[AbstractTransaction, int] = {}
     __tax_sheet_year_2_row: Dict[_AssetAndYear, int] = {}
+    # The label of each asset in the names of its sheets (see get_asset_sheet_labels()): generate() gives each report a new map.
+    __asset_2_sheet_label: Dict[str, str] = {}
 
     __legend: List[List[str]] = []
     __yearly_gain_loss_summary_header_names_row_1: List[str] = []
@@ -445,6 +447,13 @@ class Generator(AbstractODSGenerator):
 
         self._setup_text_data(country)
         self.__tax_sheet_year_2_row = {}
+        asset: str
+        computed_data: ComputedData
+        for asset in asset_to_computed_data:
+            if not isinstance(asset, str):
+                raise RP2TypeError(f"Parameter 'asset' has non-string value {asset}")
+        # The label of each asset in the names of its sheets, unique in the report (see get_asset_sheet_labels()).
+        self.__asset_2_sheet_label = get_asset_sheet_labels(asset_to_computed_data)
 
         template_path: str = self._get_template_path("rp2_full_report", country, generation_language)
 
@@ -461,8 +470,6 @@ class Generator(AbstractODSGenerator):
             from_date=from_date,
             to_date=to_date,
         )
-        asset: str
-        computed_data: ComputedData
 
         summary_sheet = output_file.sheets["Summary"]
         summary_row_index: int = self._fill_header(
@@ -473,24 +480,23 @@ class Generator(AbstractODSGenerator):
             0,
             0,
         )
-        for asset, computed_data in asset_to_computed_data.items():
-            if not isinstance(asset, str):
-                raise RP2TypeError(f"Parameter 'asset' has non-string value {asset}")
+        for computed_data in asset_to_computed_data.values():
             ComputedData.type_check("computed_data", computed_data)
             summary_row_index = self.__generate_asset(computed_data, output_file, summary_row_index)
 
         summary_sheet.name = _("Summary")
 
+        check_unique_sheet_names(output_file)
         output_file.save()
         LOGGER.info("Plugin '%s' output: %s", __name__, Path(output_file.docname).resolve())
 
-    @staticmethod
-    def get_in_out_sheet_name(asset: str) -> str:
-        return get_sheet_name(_("{} In-Out").format(asset))
+    # The names of the In-Out and Tax sheets of an asset, with the label of the asset (see get_asset_sheet_labels()): e.g. B 1 In-Out, or
+    # B 1 (2) In-Out for B'1 if the report also has B 1.
+    def get_in_out_sheet_name(self, asset: str) -> str:
+        return get_sheet_name(_("{} In-Out").format(self.__asset_2_sheet_label[asset]))
 
-    @staticmethod
-    def get_tax_sheet_name(asset: str) -> str:
-        return get_sheet_name(_("{} Tax").format(asset))
+    def get_tax_sheet_name(self, asset: str) -> str:
+        return get_sheet_name(_("{} Tax").format(self.__asset_2_sheet_label[asset]))
 
     def __get_number_of_rows_in_transaction_sheet(self, computed_data: ComputedData) -> int:
         return self.MIN_ROWS + computed_data.in_transaction_set.count + computed_data.out_transaction_set.count + computed_data.intra_transaction_set.count
