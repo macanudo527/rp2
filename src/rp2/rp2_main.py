@@ -36,6 +36,7 @@ from rp2.balance import BalanceSet
 from rp2.computed_data import ComputedData
 from rp2.configuration import MAX_DATE, MIN_DATE, REPORT_GENERATOR_PACKAGE, Configuration
 from rp2.input_data import InputData
+from rp2.intra_transaction import IntraTransaction
 from rp2.linked_exchange import LinkedExchange, apply_linked_exchanges, resolve_linked_exchanges
 from rp2.localization import set_generation_language
 from rp2.logger import LOG_FILE, LOGGER
@@ -159,7 +160,6 @@ def _rp2_main_internal(country: AbstractCountry) -> None:  # pylint: disable=too
             read_asset_2_input_data = apply_linked_exchanges(country, read_asset_2_input_data, linked_exchanges)
         # The application mode of every asset is resolved (and the configuration checked against it) before any computation starts.
         asset_2_input_data: Dict[str, InputData] = {asset: read_asset_2_input_data[asset] for asset in assets}
-        _check_accounting_method_years(years_2_accounting_method_names, asset_2_input_data)
         report_end_date = _get_report_end_date(configuration, asset_2_input_data)
         LOGGER.info("Report end: %s (%s)", report_end_date, _describe_report_end(configuration, args.asset))
         if args.asset:
@@ -167,6 +167,7 @@ def _rp2_main_internal(country: AbstractCountry) -> None:  # pylint: disable=too
         asset_2_per_wallet_start_year: Dict[str, Optional[int]] = {}
         for asset in assets:
             asset_2_per_wallet_start_year[asset] = _get_per_wallet_start_year(configuration, country, asset_2_input_data[asset], report_end_date)
+        _check_accounting_method_years(years_2_accounting_method_names, asset_2_input_data, asset_2_per_wallet_start_year)
 
         for asset in assets:
             LOGGER.info("Processing %s", asset)
@@ -262,22 +263,43 @@ def _load_accounting_method(accounting_method_name: str) -> AbstractAccountingMe
         sys.exit(1)
 
 
-# Every sale, fee and transfer needs the accounting method of its tax year, to select the lots it takes coins from (each year uses the method of
-# the latest entry of the accounting_methods section at or before it, see get_accounting_method_years()). Checked before any computation, so
-# that a configuration whose first entry comes after such a transaction is reported clearly: e.g. "2025 = fifo" with a sale in 2020 used to
-# stop during the computation with "Internal error: no accounting method assigned for year 2020". Purchases and income don't take coins from
-# lots, so they can be in earlier years.
-def _check_accounting_method_years(years_2_accounting_method_names: Dict[int, str], asset_2_input_data: Dict[str, InputData]) -> None:
+# A transaction that takes coins from lots needs the accounting method of its tax year, to select the lots (each year uses the method of the
+# latest entry of the accounting_methods section at or before it, see get_accounting_method_years()). These are:
+# - in universal application, the taxable events (see AbstractTransaction.is_taxable()): sales and other disposals (e.g. fees), and
+#   transfers with a fee, which is a disposal. A transfer without a fee takes no coins from lots, so it needs no method;
+# - in per-wallet application (from per_wallet_start_year, the first per-wallet year of the asset, if any), also every transfer, which moves
+#   lots from one wallet to the other.
+# Checked before any computation, so that a configuration whose first entry comes after such a transaction is reported clearly: e.g.
+# "2025 = fifo" with a sale in 2020 used to stop during the computation with "Internal error: no accounting method assigned for year 2020".
+# Purchases and income don't take coins from lots, so they can be in earlier years, and so can transfers without a fee in universal years:
+# e.g. with "2021 = fifo", a transfer without a fee in 2020 and a sale in 2021 work, as in RP2 1.7.2. Before (C03 of the third review of
+# eprbell/rp2#155), every transfer before the first entry was rejected.
+def _check_accounting_method_years(
+    years_2_accounting_method_names: Dict[int, str], asset_2_input_data: Dict[str, InputData], asset_2_per_wallet_start_year: Dict[str, Optional[int]]
+) -> None:
     first_year = min(years_2_accounting_method_names)
     for asset, input_data in asset_2_input_data.items():
+        per_wallet_start_year = asset_2_per_wallet_start_year[asset]
         for transaction_set in (input_data.unfiltered_out_transaction_set, input_data.unfiltered_intra_transaction_set):
             for transaction in transaction_set:
-                if isinstance(transaction, AbstractTransaction) and transaction.tax_year < first_year:
-                    raise RP2ValueError(
-                        f"{asset}: the {type(transaction).__name__} of {transaction.timestamp} (row {transaction.row}) is in tax year "
-                        f"{transaction.tax_year}, which has no accounting method: the accounting_methods section of the configuration file starts "
-                        f"in {first_year} (add an entry for {transaction.tax_year} or earlier)"
+                if not isinstance(transaction, AbstractTransaction) or transaction.tax_year >= first_year:
+                    continue
+                is_per_wallet = per_wallet_start_year is not None and transaction.tax_year >= per_wallet_start_year
+                if not is_per_wallet and not transaction.is_taxable():
+                    continue
+                # Why a transfer needs a method: e.g. "(row 11), whose fee is a disposal, is in tax year 2020".
+                reason = ""
+                if isinstance(transaction, IntraTransaction):
+                    reason = (
+                        f", which moves lots between wallets in per-wallet application (from {per_wallet_start_year}),"
+                        if is_per_wallet
+                        else ", whose fee is a disposal,"
                     )
+                raise RP2ValueError(
+                    f"{asset}: the {type(transaction).__name__} of {transaction.timestamp} (row {transaction.row}){reason} is in tax year "
+                    f"{transaction.tax_year}, which has no accounting method: the accounting_methods section of the configuration file starts "
+                    f"in {first_year} (add an entry for {transaction.tax_year} or earlier)"
+                )
 
 
 # Last day of the report: the -t date, if given, otherwise the tax date (see Configuration.tax_timezone) of the last transaction in the input

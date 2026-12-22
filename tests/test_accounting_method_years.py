@@ -216,5 +216,86 @@ class TestFirstMethodAfterTheSwitch(unittest.TestCase):
         self.assertNotIn("Internal error", run_result.output)
 
 
+# A transfer of the whole B1 lot from Coinbase to Kraken: crypto_received below 1 means a fee.
+def _transfer(timestamp: str, crypto_received: float) -> InputRow:
+    return [timestamp, "Coinbase", "Bob", "Kraken", "Bob", "", "B1", 1.0, 120.0, "", crypto_received, "", "t1", ""]
+
+
+# C03 of the third review of eprbell/rp2#155: in universal application a transfer without a fee takes no coins from lots, so it needs no
+# accounting method and can be in a year before the first entry of the accounting_methods section, as in RP2 1.7.2. Before the fix it was
+# rejected like a sale (see TestTransactionsBeforeTheFirstMethod). A transfer with a fee still needs the method of its year, because its fee is
+# a disposal, and so does every transfer in per-wallet application, which moves lots from one wallet to the other: without the check, both
+# would stop the computation with "Internal error: no accounting method assigned for year ...". The example: 1 B1 bought for $100 on
+# Coinbase, moved to Kraken, and 0.5 B1 sold there for $150.
+class TestTransfersBeforeTheFirstMethod(unittest.TestCase):
+    def _run(self, name: str, purchase_timestamp: str, transfer: InputRow, sale_timestamp: str, sections: str) -> RP2Run:
+        output_dir: Path = ROOT_PATH / Path("output") / Path(self.__module__) / Path(f"transfer_{name}")
+        purchase: InputRow = [purchase_timestamp, "Coinbase", "Bob", "", "", "Buy", "B1", 1.0, 100.0, "", "", "", "b1", ""]
+        sale: InputRow = [sale_timestamp, "Kraken", "Bob", "", "", "Sell", "B1", 0.5, 150.0, 0.0, "", "", "s1", ""]
+        return run_rp2(output_dir, [purchase], [sale], [transfer], command=["rp2_us"], country_section=sections)
+
+    # A rejected run stops before any computation, with the given error, and writes no report.
+    def _check_rejected(self, run_result: RP2Run, error: str) -> None:
+        self.assertNotEqual(run_result.returncode, 0)
+        self.assertIn(error, run_result.output)
+        self.assertNotIn("Internal error", run_result.output)
+        reports: List[str] = sorted(path.name for path in run_result.report_dir.glob("*.ods"))
+        no_reports: List[str] = []
+        self.assertEqual(reports, no_reports)
+
+    # The review's example: the purchase on January 10th, 2020, the transfer without a fee on June 10th, 2020, and the sale on March 10th, 2021.
+    # It runs with "2021 = fifo" as with "2020 = fifo": nothing in 2020 takes coins from lots, so the method of 2020 changes nothing, and the
+    # reports of the two runs are the same. The sale has a gain of $25: 0.5 B1 sold for $75, bought for $50.
+    def test_transfer_without_a_fee(self) -> None:
+        want: Dict[str, List[List[str]]] = {
+            "Capital Gains": [["0.5", "B1", "01/10/2020", "03/10/2021", "75.0", "50.0", "25.0"]],
+            "Investment Expenses": [],
+        }
+        run_results: List[RP2Run] = []
+        for first_year in (2021, 2020):
+            run_result = self._run(
+                f"without_fee_{first_year}",
+                "2020-01-10T12:00Z",
+                _transfer("2020-06-10T12:00Z", 1.0),
+                "2021-03-10T12:00Z",
+                f"\n[accounting_methods]\n{first_year} = fifo\n",
+            )
+            self.assertEqual(run_result.returncode, 0, msg=run_result.output)
+            self.assertEqual(get_disposals(run_result), want)
+            run_results.append(run_result)
+        for report_name in ("open_positions", "rp2_full_report", "tax_report_us"):
+            with self.subTest(report=report_name):
+                diff = ods_diff(run_results[0].get_report_path(report_name), run_results[1].get_report_path(report_name), generate_ascii_representation=False)
+                self.assertFalse(diff, msg=diff)
+
+    # The same transfer with a fee of 0.1 B1 still needs the method of 2020: its fee is a disposal, which takes coins from lots.
+    def test_transfer_with_a_fee(self) -> None:
+        run_result = self._run(
+            "with_fee", "2020-01-10T12:00Z", _transfer("2020-06-10T12:00Z", 0.9), "2021-03-10T12:00Z", "\n[accounting_methods]\n2021 = fifo\n"
+        )
+        self._check_rejected(
+            run_result,
+            "B1: the IntraTransaction of 2020-06-10 12:00:00+00:00 (row 11), whose fee is a disposal, is in tax year 2020, which has no accounting "
+            "method: the accounting_methods section of the configuration file starts in 2021 (add an entry for 2020 or earlier)",
+        )
+
+    # In per-wallet application (from 2025 in the US) a transfer without a fee needs the method of its year too, to choose the lots it moves:
+    # the purchase on January 10th, 2024, the transfer on June 10th, 2025, the sale on March 10th, 2026 and "2026 = fifo".
+    def test_transfer_without_a_fee_in_per_wallet_application(self) -> None:
+        run_result = self._run(
+            "per_wallet",
+            "2024-01-10T12:00Z",
+            _transfer("2025-06-10T12:00Z", 1.0),
+            "2026-03-10T12:00Z",
+            f"{US_COUNTRY_SECTION}\n[accounting_methods]\n2026 = fifo\n",
+        )
+        self._check_rejected(
+            run_result,
+            "B1: the IntraTransaction of 2025-06-10 12:00:00+00:00 (row 11), which moves lots between wallets in per-wallet application (from 2025), "
+            "is in tax year 2025, which has no accounting method: the accounting_methods section of the configuration file starts in 2026 (add an "
+            "entry for 2025 or earlier)",
+        )
+
+
 if __name__ == "__main__":
     unittest.main()
