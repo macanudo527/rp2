@@ -35,7 +35,8 @@ _T = TypeVar("_T")
 # the others. RP2 supports one treatment for now:
 # - DISPOSAL: the fee coins are disposed of, with a gain or loss computed like a sale at the spot price of the transfer, also when their value
 #   rounds to zero at RP2's precision. Example: 0.004 coins that cost $400 and are worth $0.00000000000004 at the time of the transfer are
-#   a $400 loss.
+#   a $400 loss. A fee of fewer coins than RP2's precision (e.g. 0.00000000000004 coins) is zero, whatever its value: the transfer has no
+#   fee (see IntraTransaction.is_taxable()).
 class TransferFeeTreatment(Enum):
     DISPOSAL = "disposal"
 

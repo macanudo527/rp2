@@ -227,7 +227,8 @@ class TransferAnalyzer:
         # The fee is disposed of: each fee piece is paired with its lot, as in universal application. This includes a fee worth nothing (its
         # fiat value rounds to zero with RP2Decimal's 13 decimals): a transfer with a fee is taxable (see IntraTransaction.is_taxable()), and
         # the cost basis of the fee coins is a loss. Example: a fee of 0.004 coins of a token priced at $0.00000000001 is worth
-        # $0.00000000000004: if these coins cost $400, the fee is a $400 loss.
+        # $0.00000000000004: if these coins cost $400, the fee is a $400 loss. A fee of fewer coins than RP2's precision (e.g.
+        # 0.00000000000004 coins) is zero: it has no piece, and the transfer isn't taxable.
         gain_loss_list.extend(pair_with_lots(self.__configuration, transaction, fee_pieces))
         for piece in received_pieces:
             if transaction.is_self_transfer():
