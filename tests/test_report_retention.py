@@ -23,6 +23,7 @@
 
 import errno
 import os
+import re
 import shutil
 import sys
 import threading
@@ -31,16 +32,18 @@ from contextlib import redirect_stderr
 from datetime import datetime
 from importlib import import_module
 from io import StringIO
-from pathlib import Path
+from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Any, Dict, List, Tuple
 from unittest.mock import patch
 
 from input_file_common import ROOT_PATH, InputRow, write_rp2_input
 
+from rp2.abstract_report_generator import get_output_file_path
 from rp2.logger import LOGGER
 from rp2.plugin.country.us import rp2_entry
+from rp2.plugin.report.opening_allocation import Generator as OpeningAllocationGenerator
 from rp2.plugin.report.us.tax_report_us import Generator as TaxReportGenerator
-from rp2.rp2_error import RP2RuntimeError
+from rp2.rp2_error import RP2RuntimeError, RP2ValueError
 from rp2.staged_output import StagedOutput, _get_kept_file_path
 
 _B1_PURCHASE: InputRow = ["2024-06-01T15:00Z", "Coinbase", "Bob", "", "", "Buy", "B1", 1.0, 100.0, "", "", "", "b1", ""]
@@ -202,16 +205,26 @@ class TestReportRetention(unittest.TestCase):
         self.assertEqual(reports[_KEPT_ALLOCATION_REPORT], first_allocation)
         self.assertEqual(reports[second_kept_report], second_allocation)
 
-    # -p is a prefix of the file names: with / or \ it's rejected before anything is written (before R10 it could put the reports outside the
-    # output directory).
+    # -p is a prefix of the file names: with /, \ or : it's rejected before anything is written, on every system (the test runs on Windows in
+    # CI too). Before R10, / and \ could put the reports outside the output directory. Before C09 of the third review, : could do it on Windows
+    # (with the output directory on drive D, -p C:x_ named files in the current directory of drive C), drop the drive from the names (-p D:x_)
+    # or hide the reports in streams of a file (-p report:stream_ on NTFS).
     def test_prefix_with_a_path(self) -> None:
-        for prefix in ("reports_2025/r10_", "reports_2025\\r10_"):
+        for prefix, forbidden_characters in (
+            ("reports_2025/r10_", "'/'"),
+            ("reports_2025\\r10_", "'\\'"),
+            ("C:x_", "':'"),
+            ("D:x_", "':'"),
+            ("report:stream_", "':'"),
+            ("C:\\reports\\x_", "'\\' and ':'"),
+        ):
             with self.subTest(prefix=prefix):
                 error: StringIO = StringIO()
                 with redirect_stderr(error):
                     self.assertEqual(self._run(self._first_input, [], prefix=prefix), 2)
                 self.assertIn(
-                    f"argument -p/--prefix: '{prefix}' contains / or \\: PREFIX is prepended to the file names, use -o for the output directory",
+                    f"argument -p/--prefix: '{prefix}' contains {forbidden_characters}: the prefix is prepended to the file names of the reports, "
+                    "and can't contain /, \\ or :, which would name a directory, a drive or a stream of a file: use -o for the output directory",
                     error.getvalue(),
                 )
                 self.assertFalse(self._report_dir.exists())
@@ -331,6 +344,37 @@ class TestRunsAtTheSameTime(unittest.TestCase):
             "so another run that moves its reports into the same directory at the same time could overwrite a kept report"
         )
         self.assertEqual(logs.output, [want_warning])
+
+
+# C09 of the third review of eprbell/rp2#155: the path of each report is checked where it's built, so that a report is always directly in the
+# output directory, with the name it's given, on any system (see get_output_file_path()). The examples use the path rules of Windows
+# (PureWindowsPath), which apply on every system, and those of the other systems (PurePosixPath).
+class TestOutputFilePath(unittest.TestCase):
+    def test_output_file_path(self) -> None:
+        windows_dir = PureWindowsPath("D:/output/.rp2_new_reports_x")
+        posix_dir = PurePosixPath("/home/bob/output/.rp2_new_reports_x")
+        for output_dir in (windows_dir, posix_dir):
+            with self.subTest(output_dir=str(output_dir)):
+                self.assertEqual(get_output_file_path(output_dir, "x_fifo_open_positions.ods"), output_dir / "x_fifo_open_positions.ods")
+        # With Windows paths, a name on another drive is a path in the current directory of that drive (C:), and a name on the same drive (D:)
+        # loses the drive. With POSIX paths, a name with / is in a directory.
+        for output_dir, file_name, path in (
+            (windows_dir, "C:x_fifo_open_positions.ods", "C:x_fifo_open_positions.ods"),
+            (windows_dir, "D:x_fifo_open_positions.ods", "D:\\output\\.rp2_new_reports_x\\x_fifo_open_positions.ods"),
+            (posix_dir, "reports/x_fifo_open_positions.ods", "/home/bob/output/.rp2_new_reports_x/reports/x_fifo_open_positions.ods"),
+        ):
+            error = f"The output file name '{file_name}' isn't a file name in the output directory {output_dir}: it would be {path}"
+            with self.subTest(file_name=file_name), self.assertRaisesRegex(RP2ValueError, f"^{re.escape(error)}$"):
+                get_output_file_path(output_dir, file_name)
+
+    # The report generators check the prefix too, for the Python API: e.g. the opening allocation report, also when RP2 computes the names
+    # of the files to keep (see AbstractReportGenerator.get_kept_output_file_paths()).
+    def test_prefix_of_the_report_generators(self) -> None:
+        with self.assertRaisesRegex(RP2ValueError, "^'C:x_' contains ':': the prefix is prepended to the file names of the reports"):
+            OpeningAllocationGenerator().get_kept_output_file_paths({1970: "fifo"}, "output", "C:x_")
+        self.assertEqual(
+            OpeningAllocationGenerator().get_kept_output_file_paths({1970: "fifo"}, "output", "x_"), [Path("output/x_fifo_opening_allocation.ods")]
+        )
 
 
 if __name__ == "__main__":

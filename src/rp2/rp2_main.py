@@ -27,7 +27,7 @@ from prezzemolo.avl_tree import AVLTree
 
 from rp2.abstract_accounting_method import AbstractAccountingMethod
 from rp2.abstract_country import AbstractCountry
-from rp2.abstract_report_generator import AbstractReportGenerator
+from rp2.abstract_report_generator import AbstractReportGenerator, check_output_file_prefix
 from rp2.abstract_transaction import AbstractTransaction
 from rp2.accounting_engine import AccountingEngine, get_accounting_method_years
 from rp2.accounting_method_loader import ACCOUNTING_METHOD_PACKAGE, load_accounting_method
@@ -73,10 +73,13 @@ def _rp2_main_internal(country: AbstractCountry) -> None:  # pylint: disable=too
 
     parser = _setup_argument_parser(country)
     args = parser.parse_args()
-    # PREFIX is prepended to the file names of the reports: it can't contain a directory (e.g. -p reports/2025_), which would put the reports
-    # outside the output directory of -o, where the reports of a run are checked and kept (see StagedOutput).
-    if "/" in args.prefix or "\\" in args.prefix:
-        parser.error(f"argument -p/--prefix: '{args.prefix}' contains / or \\: PREFIX is prepended to the file names, use -o for the output directory")
+    # PREFIX is prepended to the file names of the reports: it can't name a directory, a drive or a stream of a file (see
+    # check_output_file_prefix()), which would put the reports outside the output directory of -o, where the reports of a run are checked and
+    # kept (see StagedOutput).
+    try:
+        check_output_file_prefix(args.prefix)
+    except RP2ValueError as exc:
+        parser.error(f"argument -p/--prefix: {exc}")
 
     set_generation_language(args.generation_language)
 
@@ -593,7 +596,7 @@ def _setup_argument_parser(country: AbstractCountry) -> ArgumentParser:
         "--prefix",
         action="store",
         default="",
-        help="Prepend output file names with PREFIX (it can't contain / or \\: use -o for the output directory)",
+        help="Prepend output file names with PREFIX (it can't contain /, \\ or :, use -o for the output directory)",
         metavar="PREFIX",
         type=str,
     )

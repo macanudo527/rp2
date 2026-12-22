@@ -20,7 +20,7 @@ from typing import Any, Dict, List, NamedTuple, Optional, Set
 import ezodf
 
 from rp2.abstract_country import AbstractCountry
-from rp2.abstract_report_generator import AbstractReportGenerator
+from rp2.abstract_report_generator import AbstractReportGenerator, check_output_file_prefix, get_output_file_path
 from rp2.abstract_transaction import AbstractTransaction, TransactionNameTexts
 from rp2.accounting_engine import get_accounting_method_years
 from rp2.computed_data import ComputedData
@@ -155,14 +155,16 @@ class AbstractODSGenerator(AbstractReportGenerator):
         return output_file
 
     # Path of an output file: <output_dir_path>/<output_file_prefix><accounting method>_<output_file_name>, where the accounting method is
-    # "mixed" if it changes over the years (e.g. output/crypto_example_fifo_open_positions.ods).
+    # "mixed" if it changes over the years (e.g. output/crypto_example_fifo_open_positions.ods). The prefix and the path are checked (see
+    # check_output_file_prefix() and get_output_file_path()): the file is always in the output directory.
     @classmethod
     def _get_output_file_path(
         cls, years_2_accounting_method_names: Dict[int, str], output_dir_path: str, output_file_prefix: str, output_file_name: str
     ) -> Path:
         only_accounting_method_name: Optional[str] = cls._get_only_accounting_method_name(years_2_accounting_method_names)
         accounting_method: str = only_accounting_method_name if only_accounting_method_name is not None else "mixed"
-        return Path(output_dir_path) / Path(f"{output_file_prefix}{accounting_method}_{output_file_name}")
+        check_output_file_prefix(output_file_prefix)
+        return get_output_file_path(Path(output_dir_path), f"{output_file_prefix}{accounting_method}_{output_file_name}")
 
     # The accounting method of every year, if the map has only one entry, or None if the method changes over the years. The only entry
     # can have any year: without the accounting_methods section of the configuration it's 1970 (MIN_DATE.year), but the section can also
