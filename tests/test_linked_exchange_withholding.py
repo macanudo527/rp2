@@ -20,10 +20,11 @@
 # UTC, 30 B1 (bought for $10 each) exchanged on Coinbase for 1 B2 worth $300, of which the broker withheld 0.1 B2, worth $30, as a service
 # fee. The input has an older B2, bought for $200.
 
+import re
 import unittest
 from datetime import date
 from pathlib import Path
-from typing import Dict, List, Optional, Sequence
+from typing import Dict, List, Optional, Sequence, cast
 
 from input_file_common import RP2Run
 from linked_exchange_common import (
@@ -49,6 +50,7 @@ from rp2.linked_exchange import apply_linked_exchanges, resolve_linked_exchanges
 from rp2.plugin.country.jp import JP
 from rp2.plugin.country.us import US
 from rp2.rp2_decimal import RP2Decimal
+from rp2.rp2_error import RP2TypeError
 
 ROOT_PATH: Path = Path(__file__).parent.parent.absolute()
 _TIME: str = "2025-03-01T10:00:00Z"
@@ -92,6 +94,12 @@ def _exchange(
         "B2": AssetRows([_B2_PURCHASE, purchase], list(b2_out_rows)),
         "B3": AssetRows([_B3_PURCHASE], [fee(timestamp, "B3", 2.0, 1.0, "f1", "B1", "s1")] if fee_in_b3 else []),
     }
+
+
+# A plugin like the US one whose get_withholding_treatment() returns the name of the treatment instead of a WithholdingTreatment.
+class _WithholdingTreatmentAsString(US):
+    def get_withholding_treatment(self, tax_date: date, purpose: WithholdingPurpose) -> WithholdingTreatment:
+        return cast(WithholdingTreatment, "withheld_fee")
 
 
 class TestLinkedExchangeWithholding(unittest.TestCase):
@@ -245,6 +253,17 @@ class TestLinkedExchangeWithholding(unittest.TestCase):
         self.assertEqual(lot, want_lot)
         self.assertEqual(lots[1].notes, _LOT_NOTE)
         self.assertTrue(result["B2"].unfiltered_out_transaction_set.is_empty())
+
+    # The treatment of withheld units depends on the date of the exchange and on the purpose, so it's checked where it's applied (C15 of the
+    # third review of eprbell/rp2#155): a plugin that returns it by name stops RP2 with an error that names the method.
+    def test_withholding_treatment_of_the_wrong_kind(self) -> None:
+        country = _WithholdingTreatmentAsString()
+        asset_2_input_data: Dict[str, InputData] = read_input_data(
+            ROOT_PATH / Path("output") / Path(self.__module__) / Path("treatment_as_string"), _exchange(_TIME), country
+        )
+        error = "Country plugin _WithholdingTreatmentAsString ('us'): get_withholding_treatment() returned 'withheld_fee', which isn't a WithholdingTreatment"
+        with self.assertRaisesRegex(RP2TypeError, f"^{re.escape(error)}$"):
+            apply_linked_exchanges(country, asset_2_input_data, resolve_linked_exchanges(asset_2_input_data))
 
 
 if __name__ == "__main__":

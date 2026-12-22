@@ -79,8 +79,8 @@ class _TestPerWalletPolicy(AbstractPerWalletPolicy):
 
 
 # A country that allows per-wallet application from 2025, like the US, with the given per-wallet rules (None: none). Its ISO code is the one of
-# Antarctica, which has no RP2 plugin. It doesn't state a transfer fee treatment: see test_transfer_fee_treatment().
-class _TestCountry(AbstractCountry):  # pylint: disable=abstract-method
+# Antarctica, which has no RP2 plugin.
+class _TestCountry(AbstractCountry):
     def __init__(self, per_wallet_policy: Optional[object]) -> None:
         super().__init__("aq", "eur")
         self.__per_wallet_policy = per_wallet_policy
@@ -99,6 +99,9 @@ class _TestCountry(AbstractCountry):  # pylint: disable=abstract-method
 
     def get_default_generation_language(self) -> str:
         return "en"
+
+    def get_transfer_fee_treatment(self) -> TransferFeeTreatment:
+        return TransferFeeTreatment.DISPOSAL
 
     def get_application_policy(self) -> ApplicationPolicy:
         return ApplicationPolicy(
@@ -192,9 +195,10 @@ class TestCountryPolicy(AbstractPerWalletTest):
                 self.assertEqual(_takes(computed_data, "S"), want_takes)
 
     # Every country plugin states how it treats the fee of a transfer between the taxpayer's own wallets, and shared code asks it. The five
-    # built-in plugins state DISPOSAL, the treatment of every country in RP2 1.7.2, each in its own class. A country that doesn't state it
-    # (like the test country) can't process a transfer with a fee: RP2 doesn't apply the treatment of another country. A transfer without a
-    # fee is never taxable, whatever the country.
+    # built-in plugins state DISPOSAL, the treatment of every country in RP2 1.7.2, each in its own class, and so does the test country: its
+    # transfers with a fee are taxable. A transfer without a fee is never taxable, whatever the country. A plugin that doesn't state it is
+    # rejected when RP2 starts (see test_country_plugin_check.py): before C10 of the third review of eprbell/rp2#155, it ran until its first
+    # transfer with a fee, which raised NotImplementedError.
     def test_transfer_fee_treatment(self) -> None:
         generic_environment: Dict[str, str] = {"CURRENCY_CODE": "eur", "LONG_TERM_CAPITAL_GAINS": "365"}
         with patch.dict(os.environ, generic_environment):
@@ -219,8 +223,7 @@ class TestCountryPolicy(AbstractPerWalletTest):
                 RP2Decimal(crypto_received),
             )
 
-        with self.assertRaisesRegex(NotImplementedError, "Abstract function"):
-            transfer("0.9").is_taxable()
+        self.assertTrue(transfer("0.9").is_taxable())
         self.assertFalse(transfer("1").is_taxable())
 
 

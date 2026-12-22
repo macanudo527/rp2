@@ -15,7 +15,7 @@
 
 from datetime import date, datetime
 from enum import Enum
-from typing import TYPE_CHECKING, List, Optional, Set
+from typing import TYPE_CHECKING, AbstractSet, Callable, List, Optional, Set, Type, TypeVar, cast
 
 from pycountry import countries, currencies
 
@@ -26,6 +26,8 @@ from rp2.rp2_error import RP2TypeError, RP2ValueError
 if TYPE_CHECKING:
     from rp2.entry_types import WithholdingPurpose
     from rp2.per_wallet_policy import AbstractPerWalletPolicy
+
+_T = TypeVar("_T")
 
 
 # How a country treats the coins paid as the fee of a transfer between the taxpayer's own wallets (crypto_sent - crypto_received). Every
@@ -180,3 +182,89 @@ class AbstractCountry:
     # state it: RP2 doesn't assume the treatment of another country.
     def get_transfer_fee_treatment(self) -> TransferFeeTreatment:
         raise NotImplementedError("Abstract function")
+
+
+_SEE_THE_DOCUMENTATION = "see the section on country plugins in README.dev.md"
+
+
+# The methods of a country plugin without arguments are checked before RP2 uses the plugin: by Configuration (also when RP2 is used as a
+# library) and when RP2 starts (see country_plugin_check.check_country_plugin(), which also checks the per-wallet policy). Each must be
+# implemented (every plugin implements the methods that have no default, e.g. get_transfer_fee_treatment()) and return what its documentation
+# states, else RP2 stops with an error that names the method to implement or correct. Example: a plugin written for RP2 1.7.2, which doesn't
+# have get_transfer_fee_treatment(), stops RP2 with "Country plugin PluginFor172 ('us') doesn't implement get_transfer_fee_treatment(), which
+# every country plugin must implement (see the section on country plugins in README.dev.md)". Before (C10 of the third review of
+# eprbell/rp2#155), it ran until its first transfer with a fee, then stopped with "NotImplementedError: Abstract function". The methods whose
+# result depends on their arguments (e.g. the tax date) are checked where they're called (see check_plugin_result()).
+def check_country_methods(country: AbstractCountry) -> None:
+    period = call_plugin_method(country, "get_long_term_capital_gain_period", country.get_long_term_capital_gain_period)
+    if not isinstance(period, int) or isinstance(period, bool) or period < 0:
+        raise get_plugin_result_error(country, "get_long_term_capital_gain_period", period, "a number of days (an int, 0 or more)")
+    methods = call_plugin_method(country, "get_accounting_methods", country.get_accounting_methods)
+    if not _is_set_of_strings(methods) or not methods:
+        raise get_plugin_result_error(country, "get_accounting_methods", methods, "a non-empty set of accounting method names (str)")
+    method_names = cast(AbstractSet[str], methods)
+    default_method = call_plugin_method(country, "get_default_accounting_method", country.get_default_accounting_method)
+    if not isinstance(default_method, str) or default_method not in method_names:
+        raise get_plugin_result_error(
+            country, "get_default_accounting_method", default_method, f"one of the methods of get_accounting_methods() ({', '.join(sorted(method_names))})"
+        )
+    generators = call_plugin_method(country, "get_report_generators", country.get_report_generators)
+    if not _is_set_of_strings(generators):
+        raise get_plugin_result_error(country, "get_report_generators", generators, "a set of report generator names (str)")
+    language = call_plugin_method(country, "get_default_generation_language", country.get_default_generation_language)
+    if not isinstance(language, str):
+        raise get_plugin_result_error(country, "get_default_generation_language", language, "a language code (str)")
+    treatment = call_plugin_method(country, "get_transfer_fee_treatment", country.get_transfer_fee_treatment)
+    check_plugin_result(treatment, TransferFeeTreatment, country, "get_transfer_fee_treatment", "a TransferFeeTreatment")
+    check_plugin_result(country.get_application_policy(), ApplicationPolicy, country, "get_application_policy", "an ApplicationPolicy")
+    warning: object = country.get_missing_tax_timezone_warning()
+    if warning is not None and not isinstance(warning, str):
+        raise get_plugin_result_error(country, "get_missing_tax_timezone_warning", warning, "None or a str")
+
+
+# Calls a method of a country plugin (or of its per-wallet policy, see describe_country_plugin()) without arguments: if it isn't implemented
+# (the method of the abstract class raises NotImplementedError), RP2 stops with an error that names it.
+def call_plugin_method(country: AbstractCountry, method_name: str, method: Callable[[], object], where: str = "") -> object:
+    try:
+        return method()
+    except NotImplementedError:
+        raise RP2TypeError(
+            f"{describe_country_plugin(country, where)} doesn't implement {method_name}(), which every "
+            f"{'per-wallet policy' if where else 'country plugin'} must implement ({_SEE_THE_DOCUMENTATION})"
+        ) from None
+
+
+def _is_set_of_strings(value: object) -> bool:
+    return isinstance(value, (set, frozenset)) and all(isinstance(element, str) for element in cast(AbstractSet[object], value))
+
+
+# The description of a country plugin in the errors of its checks, or of its per-wallet policy if where names it (e.g. ", per-wallet policy
+# USPerWalletPolicy"): e.g. "Country plugin US ('us')". See check_plugin_result() and country_plugin_check.check_country_plugin().
+def describe_country_plugin(country: AbstractCountry, where: str = "") -> str:
+    return f"Country plugin {type(country).__name__} ('{country.country_iso_code}'){where}"
+
+
+# The error for a method of a country plugin (or of its per-wallet policy, see describe_country_plugin()) that returned a value of the wrong
+# kind: e.g. "Country plugin US ('us'): get_transfer_fee_treatment() returned 'disposal', which isn't a TransferFeeTreatment".
+def get_plugin_result_error(country: AbstractCountry, method_name: str, value: object, expected: str, where: str = "") -> RP2TypeError:
+    return RP2TypeError(f"{describe_country_plugin(country, where)}: {method_name}() returned {_describe_value(value)}, which isn't {expected}")
+
+
+# Checks the result of a method of a country plugin (or of its per-wallet policy) where it's called, and returns it: RP2 stops with an error
+# that names the plugin and the method (see get_plugin_result_error()), instead of failing later with one that doesn't. It's for the methods
+# whose result depends on their arguments (e.g. the tax date), which can't be checked once when RP2 starts, like the others (see
+# country_plugin_check.check_country_plugin()). Example: a get_exchange_cost_treatment() that returns the string "disposition" instead of
+# ExchangeCostTreatment.DISPOSITION stops RP2 at the first linked exchange; without the check, RP2 would treat it as ACQUISITION without a
+# message (C15 of the third review of eprbell/rp2#155).
+def check_plugin_result(value: object, expected_type: Type[_T], country: AbstractCountry, method_name: str, expected: str, where: str = "") -> _T:
+    if not isinstance(value, expected_type):
+        raise get_plugin_result_error(country, method_name, value, expected, where)
+    return value
+
+
+# A value in an error: its representation if it's simple (e.g. 'disposal' or None), else its class (the representation of an object can
+# contain its memory address, which changes at every run).
+def _describe_value(value: object) -> str:
+    if value is None or isinstance(value, (bool, int, float, str, Enum, list, tuple, set, frozenset, dict)):
+        return repr(value)
+    return f"an object of class {type(value).__module__}.{type(value).__qualname__}"

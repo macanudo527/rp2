@@ -13,10 +13,10 @@
 # limitations under the License.
 
 from datetime import datetime
-from typing import List, NamedTuple, Optional
+from typing import List, NamedTuple, Optional, cast
 
 from rp2.abstract_accounting_method import AbstractAccountingMethod, AbstractFeatureBasedAccountingMethod
-from rp2.abstract_country import AbstractCountry
+from rp2.abstract_country import AbstractCountry, check_plugin_result, get_plugin_result_error
 from rp2.account import Account
 from rp2.rp2_error import RP2TypeError, RP2ValueError
 
@@ -66,3 +66,56 @@ def get_per_wallet_policy(country: AbstractCountry) -> AbstractPerWalletPolicy:
     if not isinstance(policy, AbstractPerWalletPolicy):
         raise RP2TypeError(f"Country '{country.country_iso_code}': get_per_wallet_policy() returned {policy}, which isn't an AbstractPerWalletPolicy")
     return policy
+
+
+# The method that orders the lots of a wallet for accounting_method, from the per-wallet policy of the country, checked where it's used: it
+# must be feature-based (see AbstractPerWalletPolicy.get_per_wallet_accounting_method()). The methods of the country are checked when RP2
+# starts (see country_plugin_check.check_country_plugin()): this catches a policy whose result also depends on the method object.
+def get_policy_accounting_method(
+    country: AbstractCountry, policy: AbstractPerWalletPolicy, accounting_method: AbstractAccountingMethod
+) -> AbstractFeatureBasedAccountingMethod:
+    return check_plugin_result(
+        policy.get_per_wallet_accounting_method(accounting_method),
+        AbstractFeatureBasedAccountingMethod,
+        country,
+        "get_per_wallet_accounting_method",
+        f"a feature-based accounting method (AbstractFeatureBasedAccountingMethod) for {accounting_method.name}",
+        _describe_policy(policy),
+    )
+
+
+# The rule of the switch, from the per-wallet policy of the country (see AbstractPerWalletPolicy.get_allocation_rule()), checked where it's
+# used: it depends on the wallets at the switch, so it can't be checked when RP2 starts. Example: a policy that returns the allocation method
+# by name ("fifo") instead of an AbstractAccountingMethod stops RP2 with an error that names get_allocation_rule(), instead of failing later
+# in the allocation (C15 of the third review of eprbell/rp2#155).
+def get_policy_allocation_rule(
+    country: AbstractCountry,
+    policy: AbstractPerWalletPolicy,
+    asset: str,
+    switch_timestamp: datetime,
+    funded_accounts: List[Account],
+    allocation_method: Optional[AbstractAccountingMethod],
+    wallet_order: List[Account],
+) -> AllocationRule:
+    where = _describe_policy(policy)
+    rule = check_plugin_result(
+        policy.get_allocation_rule(asset, switch_timestamp, funded_accounts, allocation_method, wallet_order),
+        AllocationRule,
+        country,
+        "get_allocation_rule",
+        "an AllocationRule",
+        where,
+    )
+    rule_method: object = rule.allocation_method
+    check_plugin_result(
+        rule_method, AbstractAccountingMethod, country, "get_allocation_rule", "an AbstractAccountingMethod (allocation_method of the AllocationRule)", where
+    )
+    rule_wallet_order: object = rule.wallet_order
+    if not isinstance(rule_wallet_order, list) or not all(isinstance(account, Account) for account in cast(List[object], rule_wallet_order)):
+        raise get_plugin_result_error(country, "get_allocation_rule", rule_wallet_order, "a list of Account (wallet_order of the AllocationRule)", where)
+    check_plugin_result(rule.is_automatic, bool, country, "get_allocation_rule", "a bool (is_automatic of the AllocationRule)", where)
+    return rule
+
+
+def _describe_policy(policy: AbstractPerWalletPolicy) -> str:
+    return f", per-wallet policy {type(policy).__name__}"

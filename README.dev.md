@@ -383,6 +383,8 @@ RP2 has built-in support for the US but it also has infrastructure to support ot
 
 As an example see the [us.py](src/rp2/plugin/country/us.py) file.
 
+RP2 checks the plugin when it starts, before reading the command line and the input, and when a `Configuration` is created (see [country_plugin_check.py](src/rp2/country_plugin_check.py)). Each method without arguments must be implemented, if it has no default, and return what is documented above, and the per-wallet policy, if any, must implement its methods and map each accounting method of the country to a feature-based one (an `AbstractFeatureBasedAccountingMethod`). Otherwise RP2 stops with an error that names the method to implement or correct: e.g. `Country plugin XX ('xx') doesn't implement get_transfer_fee_treatment(), which every country plugin must implement`. The methods whose result depends on their arguments (`is_long_term_capital_gain()`, the treatments of linked exchanges and the per-wallet policy's `get_allocation_rule()`) are checked where they're called, with the same kind of error.
+
 Finally add a console script to [setup.cfg](setup.cfg) pointing the new country rp2_entry (see the US example in the console_scripts section of setup.cfg).
 
 ## Localization

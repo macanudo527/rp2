@@ -15,7 +15,7 @@
 from datetime import datetime
 from typing import Dict, List, Mapping, NamedTuple, Optional, Sequence, Tuple, cast
 
-from rp2.abstract_country import AbstractCountry, ExchangeCostTreatment, WithholdingTreatment
+from rp2.abstract_country import AbstractCountry, ExchangeCostTreatment, WithholdingTreatment, check_plugin_result
 from rp2.abstract_transaction import AbstractTransaction
 from rp2.account import Account
 from rp2.entry_types import ExchangeLink, TransactionType, WithholdingPurpose
@@ -111,7 +111,14 @@ def apply_linked_exchanges(
     replacements: _Replacements = {}
     for exchange in linked_exchanges:
         current: LinkedExchange = _apply_withholding(country, exchange, currency, replacements)
-        if country.get_exchange_cost_treatment(exchange.sale.tax_date) == ExchangeCostTreatment.DISPOSITION:
+        cost_treatment = check_plugin_result(
+            country.get_exchange_cost_treatment(exchange.sale.tax_date),
+            ExchangeCostTreatment,
+            country,
+            "get_exchange_cost_treatment",
+            "an ExchangeCostTreatment",
+        )
+        if cost_treatment == ExchangeCostTreatment.DISPOSITION:
             _apply_costs(exchange, current, currency, replacements)
     return {asset: _replace_transactions(input_data, replacements.get(asset, {})) for asset, input_data in asset_2_input_data.items()}
 
@@ -134,7 +141,9 @@ def _apply_withholding(country: AbstractCountry, exchange: LinkedExchange, curre
         return exchange
     purpose: WithholdingPurpose = withheld_units.withholding
     units: str = f"{withheld_units.crypto_fee.normalize():f} {purchase.asset}"
-    treatment: WithholdingTreatment = country.get_withholding_treatment(exchange.sale.tax_date, purpose)
+    treatment: WithholdingTreatment = check_plugin_result(
+        country.get_withholding_treatment(exchange.sale.tax_date, purpose), WithholdingTreatment, country, "get_withholding_treatment", "a WithholdingTreatment"
+    )
     if treatment == WithholdingTreatment.CRYPTO_FEE:
         LOGGER.warning(
             "%s has withholding %s, but RP2 has no treatment of withheld units for the country (%s) on %s: its crypto_fee (%s) is a fee paid with "

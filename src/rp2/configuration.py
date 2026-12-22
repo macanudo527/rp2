@@ -25,7 +25,7 @@ from zoneinfo import ZoneInfo
 
 from jsonschema import validate
 
-from rp2.abstract_country import AbstractCountry
+from rp2.abstract_country import AbstractCountry, check_country_methods
 from rp2.account import Account
 from rp2.application_policy import ApplicationMode
 from rp2.configuration_schema import CONFIGURATION_SCHEMA
@@ -176,6 +176,8 @@ class Configuration:  # pylint: disable=too-many-public-methods
     ) -> None:
         self.__configuration_path: str = self.type_check_string("configuration_path", configuration_path)
         self.__country = AbstractCountry.type_check("country", country)
+        # The methods of the country plugin are checked before they're used (see check_country_methods()), also when RP2 is used as a library.
+        check_country_methods(country)
         if not isinstance(from_date, date):
             raise RP2TypeError("Parameter 'from_date' is not of type date")
         self.__from_date: date = from_date

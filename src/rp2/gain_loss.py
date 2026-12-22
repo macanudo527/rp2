@@ -15,6 +15,7 @@
 from datetime import datetime
 from typing import Callable, List, Optional, cast
 
+from rp2.abstract_country import check_plugin_result
 from rp2.abstract_entry import AbstractEntry
 from rp2.abstract_transaction import AbstractTransaction
 from rp2.configuration import Configuration
@@ -206,4 +207,7 @@ class GainLoss(AbstractEntry):
         # 2025-03-02T03:00:00+00:00 (10 PM of March 1st in New York) is sold on the anniversary of its purchase, so it's short-term in the US.
         acquisition_timestamp = self.configuration.get_tax_timestamp(self.acquired_lot.cost_basis_timestamp)
         disposal_timestamp = self.configuration.get_tax_timestamp(self.taxable_event.timestamp)
-        return self.configuration.country.is_long_term_capital_gain(acquisition_timestamp, disposal_timestamp)
+        country = self.configuration.country
+        return check_plugin_result(
+            country.is_long_term_capital_gain(acquisition_timestamp, disposal_timestamp), bool, country, "is_long_term_capital_gain", "a bool"
+        )

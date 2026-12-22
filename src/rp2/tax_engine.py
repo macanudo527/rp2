@@ -24,6 +24,7 @@ from rp2.application_policy import ApplicationMode, ApplicationPolicy
 from rp2.balance import BalanceSet
 from rp2.computed_data import ComputedData
 from rp2.configuration import MAX_DATE, MIN_DATE, Configuration, Keyword
+from rp2.country_plugin_check import check_per_wallet_policy
 from rp2.gain_loss import GainLoss
 from rp2.gain_loss_set import GainLossSet
 from rp2.in_transaction import InTransaction
@@ -33,7 +34,6 @@ from rp2.logger import LOGGER
 from rp2.lot_consumption import pair_earning, pair_with_lots
 from rp2.opening_allocation import OpeningAllocation, UnusedLot
 from rp2.out_transaction import OutTransaction
-from rp2.per_wallet_policy import get_per_wallet_policy
 from rp2.rp2_decimal import ZERO, RP2Decimal
 from rp2.rp2_error import RP2RuntimeError, RP2ValueError
 from rp2.transaction_set import TransactionSet
@@ -142,8 +142,9 @@ def compute_tax_per_wallet(
     if configuration.to_date < date(start_year, 1, 1):
         return compute_tax(configuration, accounting_engine, input_data)
     # The rules of per-wallet application come from the country: it stops here, before computing anything, if the country doesn't define
-    # them (see AbstractPerWalletPolicy), instead of applying the rules of another country.
-    get_per_wallet_policy(configuration.country)
+    # them (see AbstractPerWalletPolicy), instead of applying the rules of another country, or if they aren't valid (see
+    # check_per_wallet_policy()).
+    check_per_wallet_policy(configuration.country)
     per_wallet_configuration = configuration.per_wallet_configuration
     # The tax time zone is the time zone of the per-wallet settings: it's None exactly when they are missing.
     tax_timezone = configuration.tax_timezone

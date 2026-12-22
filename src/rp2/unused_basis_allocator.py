@@ -22,7 +22,7 @@ from rp2.configuration import Configuration
 from rp2.in_transaction import InTransaction
 from rp2.logger import LOGGER
 from rp2.opening_allocation import OpeningAllocation, UnusedLot
-from rp2.per_wallet_policy import get_per_wallet_policy
+from rp2.per_wallet_policy import get_per_wallet_policy, get_policy_accounting_method, get_policy_allocation_rule
 from rp2.rp2_decimal import CRYPTO_DECIMAL_MASK, CRYPTO_DECIMALS, ZERO, RP2Decimal
 from rp2.rp2_error import RP2RuntimeError, RP2TypeError, RP2ValueError
 
@@ -57,6 +57,7 @@ class UnusedBasisAllocator:
         # The allocated lots get the configuration of the lots they come from (see InTransaction.create_derived_lot()).
         Configuration.type_check("configuration", configuration)
         # The allocation rule and the order of the lots come from the per-wallet rules of the country (an error if it has none).
+        self.__country = configuration.country
         self.__per_wallet_policy = get_per_wallet_policy(configuration.country)
         self.__asset = Configuration.type_check_string("asset", asset)
         if not isinstance(switch_timestamp, datetime) or switch_timestamp.tzinfo is None:
@@ -86,8 +87,15 @@ class UnusedBasisAllocator:
         funded_accounts = sorted(self.__account_2_balance, key=_account_sort_key)
         if not funded_accounts:
             return None
-        rule = self.__per_wallet_policy.get_allocation_rule(
-            self.__asset, self.__switch_timestamp, funded_accounts, self.__allocation_method, list(self.__wallet_order)
+        # The country's policy chooses the rule, and its result is checked (see get_policy_allocation_rule()).
+        rule = get_policy_allocation_rule(
+            self.__country,
+            self.__per_wallet_policy,
+            self.__asset,
+            self.__switch_timestamp,
+            funded_accounts,
+            self.__allocation_method,
+            list(self.__wallet_order),
         )
         # Whatever rule the country chose, it must cover every wallet that holds units: otherwise some units would get no basis.
         missing_accounts = [account for account in funded_accounts if account not in rule.wallet_order]
@@ -98,7 +106,7 @@ class UnusedBasisAllocator:
             )
         # Wallets in the order that hold no funds at the switch get nothing.
         wallet_order: List[Account] = [account for account in rule.wallet_order if account in self.__account_2_balance]
-        per_wallet_method = self.__per_wallet_policy.get_per_wallet_accounting_method(rule.allocation_method)
+        per_wallet_method = get_policy_accounting_method(self.__country, self.__per_wallet_policy, rule.allocation_method)
 
         def unused_lot_sort_key(unused_lot: UnusedLot) -> LotSortKey:
             return per_wallet_method.sort_key(unused_lot.acquired_lot)

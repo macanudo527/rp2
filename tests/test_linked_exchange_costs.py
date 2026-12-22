@@ -23,7 +23,7 @@ import re
 import unittest
 from datetime import date
 from pathlib import Path
-from typing import Dict, List, Optional, Sequence, Tuple
+from typing import Dict, List, Optional, Sequence, Tuple, cast
 
 from input_file_common import RP2Run
 from linked_exchange_common import (
@@ -77,6 +77,12 @@ def _exchange(timestamp: str, linked: bool, b2_crypto_fee: float = 0.0, sale_cas
         ),
         "B3": AssetRows([_B3_PURCHASE], b3_out_rows),
     }
+
+
+# A plugin like the US one whose get_exchange_cost_treatment() returns the name of the treatment instead of an ExchangeCostTreatment.
+class _CostTreatmentAsString(US):
+    def get_exchange_cost_treatment(self, tax_date: date) -> ExchangeCostTreatment:
+        return cast(ExchangeCostTreatment, "disposition")
 
 
 class TestLinkedExchangeCosts(unittest.TestCase):
@@ -290,6 +296,16 @@ class TestLinkedExchangeCosts(unittest.TestCase):
         result = apply_linked_exchanges(US(), asset_2_input_data, exchanges)
         for asset, input_data in asset_2_input_data.items():
             self.assertIs(result[asset], input_data)
+
+    # The treatment of the costs depends on the date of the exchange, so it's checked where it's applied (C15 of the third review of
+    # eprbell/rp2#155): a plugin that returns it by name stops RP2 with an error that names the method. Without the check, the name isn't
+    # DISPOSITION, and the costs stayed in the cost basis of the purchase without a message.
+    def test_cost_treatment_of_the_wrong_kind(self) -> None:
+        country = _CostTreatmentAsString()
+        asset_2_input_data: Dict[str, InputData] = self._parse("cost_treatment_as_string", _exchange(_TIME, True, b2_crypto_fee=0.1, fee_in_b3=True), country)
+        error = "Country plugin _CostTreatmentAsString ('us'): get_exchange_cost_treatment() returned 'disposition', which isn't an ExchangeCostTreatment"
+        with self.assertRaisesRegex(RP2TypeError, f"^{re.escape(error)}$"):
+            apply_linked_exchanges(country, asset_2_input_data, resolve_linked_exchanges(asset_2_input_data))
 
     # The input data of each asset of rows, as read with the given country.
     def _parse(self, name: str, rows: Dict[str, AssetRows], country: US) -> Dict[str, InputData]:

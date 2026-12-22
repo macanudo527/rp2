@@ -35,6 +35,7 @@ from rp2.application_policy import ApplicationMode
 from rp2.balance import BalanceSet
 from rp2.computed_data import ComputedData
 from rp2.configuration import MAX_DATE, MIN_DATE, REPORT_GENERATOR_PACKAGE, Configuration
+from rp2.country_plugin_check import check_country_plugin
 from rp2.input_data import InputData
 from rp2.intra_transaction import IntraTransaction
 from rp2.linked_exchange import LinkedExchange, apply_linked_exchanges, resolve_linked_exchanges
@@ -63,6 +64,12 @@ def _rp2_main_internal(country: AbstractCountry) -> None:  # pylint: disable=too
     parser: ArgumentParser
 
     AbstractCountry.type_check("country", country)
+    # The country plugin is checked before it's used, e.g. by the argument parser for its defaults (see check_country_plugin()).
+    try:
+        check_country_plugin(country)
+    except RP2TypeError as exc:
+        LOGGER.error("%s", exc)
+        sys.exit(1)
 
     parser = _setup_argument_parser(country)
     args = parser.parse_args()
