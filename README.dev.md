@@ -401,13 +401,15 @@ Localizable strings and their translations are kept in the `src/rp2/locales` dir
 
      ```pybabel update -i src/rp2/locales/messages.pot -d src/rp2/locales --no-wrap```
 
-* manually translate any new strings: open src/rp2/locales/&lt;language&gt;/LC_MESSAGES/messages.po and add the missing translations in `msgstr` lines. If you don't know how to translate strings for a language leave them blank.
+* manually translate any new strings: open src/rp2/locales/&lt;language&gt;/LC_MESSAGES/messages.po and add the missing translations in `msgstr` lines. If you don't know how to translate strings for a language leave them blank: the reports in that language show a string without translation in English. E.g. the strings of the opening allocation report have no translations, since only the US generates it, with an English template.
 
 * check for `fuzzy`-marked translations in src/rp2/locales/&lt;language&gt;/LC_MESSAGES/messages.po: sometimes Babel marks a translation as `fuzzy` in the .po file. Such entries must be reviewed manually for correctness and then the `fuzzy` comment must be removed (otherwise that translation doesn't get included at runtime).
 
 * compile the .po file into the final binary format (.mo): this step updates src/rp2/locales/&lt;language&gt;/LC_MESSAGES/messages.mo:
 
   ```pybabel compile -d src/rp2/locales```
+
+* run [test_locales.py](tests/test_locales.py): it checks that messages.pot has every string of the code, that every .po file has the strings of messages.pot, without `fuzzy` translations, and that every .mo file has the translations of its .po file.
 
 
 ## Frequently Asked Developer Questions
