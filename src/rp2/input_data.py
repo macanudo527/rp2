@@ -56,15 +56,17 @@ class InputData:
             raise RP2TypeError(f"Parameter '{name}' is not of type {cls.__name__}: {instance}")
         return instance
 
+    # in_transaction_2_actual_amount, which RP2 1.7.2 didn't have, comes after the dates, so that code written for RP2 1.7.2 can still pass the
+    # dates by position: e.g. InputData("BTC", in_set, out_set, intra_set, date(2024, 1, 1), date(2024, 12, 31)).
     def __init__(
         self,
         asset: str,
         unfiltered_in_transaction_set: TransactionSet,
         unfiltered_out_transaction_set: TransactionSet,
         unfiltered_intra_transaction_set: TransactionSet,
-        in_transaction_2_actual_amount: Optional[Mapping[InTransaction, RP2Decimal]] = None,
         from_date: date = MIN_DATE,
         to_date: date = MAX_DATE,
+        in_transaction_2_actual_amount: Optional[Mapping[InTransaction, RP2Decimal]] = None,
     ):
         self.__asset: str = Configuration.type_check_string("asset", asset)
         self.__unfiltered_in_transaction_set: TransactionSet = TransactionSet.type_check(
