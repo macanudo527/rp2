@@ -637,8 +637,9 @@ _BOUNDARY_CASES: Dict[str, _History] = {
             _sell("2024-12-10T12:00:00+00:00", _COINBASE, "1", "200"),
         ],
     ),
-    # A purchase comes before a sale at the same instant: with LIFO the sale takes the coin just bought (lot B).
-    "purchase and sale at the same instant": _boundary_case(
+    # Both applications process a purchase before a sale or a transfer at the same instant. After the switch, with LIFO the sale takes the
+    # coin just bought (lot B)...
+    "purchase and sale at the same instant, after the switch": _boundary_case(
         "UTC",
         [
             _buy("2025-02-01T12:00:00+00:00", _COINBASE, "1", "100"),
@@ -646,6 +647,34 @@ _BOUNDARY_CASES: Dict[str, _History] = {
             _sell("2025-03-01T12:00:00+00:00", _COINBASE, "1", "200"),
         ],
         ("fifo", "lifo", "lifo"),
+    ),
+    # ... and Kraken sends the coin that it buys.
+    "purchase and transfer at the same instant, after the switch": _boundary_case(
+        "UTC",
+        [
+            _buy("2025-03-01T12:00:00+00:00", _KRAKEN, "1", "300"),
+            _send("2025-03-01T12:00:00+00:00", _KRAKEN, _BLOCKFI, "1", "0", "300"),
+        ],
+    ),
+    # Before the switch, with LIFO the sale takes the coin just bought (lot B)...
+    "purchase and sale at the same instant, before the switch": _boundary_case(
+        "UTC",
+        [
+            _buy("2024-11-20T12:00:00+00:00", _COINBASE, "1", "100"),
+            _buy("2024-12-10T12:00:00+00:00", _COINBASE, "1", "300"),
+            _sell("2024-12-10T12:00:00+00:00", _COINBASE, "1", "200"),
+        ],
+        ("lifo", "fifo", "fifo"),
+    ),
+    # ... and so does the fee of a transfer.
+    "purchase and transfer at the same instant, before the switch": _boundary_case(
+        "UTC",
+        [
+            _buy("2024-11-20T12:00:00+00:00", _COINBASE, "1", "100"),
+            _buy("2024-12-10T12:00:00+00:00", _COINBASE, "1", "300"),
+            _send("2024-12-10T12:00:00+00:00", _COINBASE, _KRAKEN, "0.5", "0.1", "200"),
+        ],
+        ("lifo", "fifo", "fifo"),
     ),
 }
 
