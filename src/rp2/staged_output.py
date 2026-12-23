@@ -83,6 +83,10 @@ class _Move(NamedTuple):
 # the earlier file is renamed all the same, so that the output directory doesn't mix it with the reports of this run.
 # Runs that use the same output directory move their reports there one at a time (see _OutputDirectoryLock): writing the reports in the
 # staging directories can happen at the same time.
+# If the run ends abruptly while it moves the reports (e.g. it's killed), nothing is undone and the staging directory stays: the reports of
+# earlier runs that it had already replaced are only in its .replaced_ directory (see publish()). Example: killed right after it moves the
+# full report of the earlier run there, the run leaves its new Open Positions report in the output directory and the earlier one in
+# .replaced_, where it may be the only copy of prices entered by hand. docs/output_files.md tells users what to do with such a directory.
 class StagedOutput:
     def __init__(self, output_dir: Path) -> None:
         self.__output_dir: Path = output_dir

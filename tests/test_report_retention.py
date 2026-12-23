@@ -33,6 +33,7 @@ from datetime import datetime
 from importlib import import_module
 from io import StringIO
 from pathlib import Path, PurePosixPath, PureWindowsPath
+from subprocess import CompletedProcess, run
 from typing import Any, Dict, List, Tuple
 from unittest.mock import patch
 
@@ -54,6 +55,8 @@ _PREFIX: str = "r10_"
 _REPORTS: List[str] = [f"{_PREFIX}fifo_{report}.ods" for report in ("open_positions", "opening_allocation", "rp2_full_report", "tax_report_us")]
 _ALLOCATION_REPORT: str = f"{_PREFIX}fifo_opening_allocation.ods"
 _TAX_REPORT: str = f"{_PREFIX}fifo_tax_report_us.ods"
+_OPEN_POSITIONS_REPORT: str = f"{_PREFIX}fifo_open_positions.ods"
+_FULL_REPORT: str = f"{_PREFIX}fifo_rp2_full_report.ods"
 # The time of the opening allocation report of an earlier run (local time): it's kept as r10_fifo_opening_allocation_2026-12-08_010203.ods.
 _EARLIER_RUN_TIME: float = datetime(2026, 12, 8, 1, 2, 3).timestamp()
 _KEPT_ALLOCATION_REPORT: str = f"{_PREFIX}fifo_opening_allocation_2026-12-08_010203.ods"
@@ -62,6 +65,44 @@ _LOCK_FILE: str = ".rp2_publish.lock"
 # The document class of ezodf, whose save the tests make fail (the ezodf stub of the type checks doesn't have it), and its save.
 _PACKAGED_DOCUMENT: Any = getattr(import_module("ezodf.document"), "PackagedDocument")
 _ORIGINAL_SAVE: Any = _PACKAGED_DOCUMENT.save
+
+# A program that runs rp2_us with the arguments that follow its first one, and ends it abruptly, like a killed run, at the step that its first
+# argument names: os._exit() ends the process at once, without running the code that undoes the moves or removes the staging directory.
+# The steps: "save:<name>" ends the run when it starts to save the report named <name> in the staging directory; "replaced:<name>" ends it
+# right after it moves the report of an earlier run named <name> out of the output directory, into the .replaced_ directory of the staging
+# directory (see StagedOutput.publish()).
+_ABRUPT_RUN_PROGRAM: str = """
+import os
+import sys
+from importlib import import_module
+from pathlib import Path
+
+step, name = sys.argv[1].split(":", 1)
+if step == "save":
+    document_class = getattr(import_module("ezodf.document"), "PackagedDocument")
+    original_save = document_class.save
+
+    def save(document, *args, **kwargs):
+        if str(document.docname).endswith(name):
+            os._exit(9)
+        original_save(document, *args, **kwargs)
+
+    document_class.save = save
+else:
+    original_replace = os.replace
+
+    def replace(source, destination):
+        original_replace(source, destination)
+        if Path(destination).parent.name.startswith(".replaced_") and Path(destination).name == name:
+            os._exit(9)
+
+    os.replace = replace
+
+from rp2.plugin.country.us import rp2_entry
+
+sys.argv = sys.argv[2:]
+rp2_entry()
+"""
 
 
 # Saves a report, except the tax report, whose save fails like on a full disk.
@@ -93,6 +134,12 @@ class TestReportRetention(unittest.TestCase):
             except SystemExit as exc:
                 return exc.code if isinstance(exc.code, int) else 1
         return 0
+
+    # Runs rp2_us on the given input in another process, which ends abruptly at the given step (see _ABRUPT_RUN_PROGRAM).
+    def _run_and_end_abruptly(self, input_paths: Tuple[Path, Path], arguments: List[str], step: str) -> CompletedProcess[str]:
+        configuration_path, input_path = input_paths
+        argv: List[str] = ["rp2_us", "-m", "fifo", *arguments, "-o", str(self._report_dir), "-p", _PREFIX, str(configuration_path), str(input_path)]
+        return run([sys.executable, "-c", _ABRUPT_RUN_PROGRAM, step, *argv], check=False, cwd=ROOT_PATH, capture_output=True, text=True)
 
     # The files of the report directory and their contents (a directory, e.g. a staging directory left by a run, has no contents), except
     # the lock file, which stays there after the first run.
@@ -171,6 +218,52 @@ class TestReportRetention(unittest.TestCase):
         want_error: str = f"ERROR:rp2:Couldn't move {unrestored_reports[0].resolve()} back to {tax_report_path}: [Errno 13] Permission denied (synthetic)"
         self.assertIn(want_error, logs.output)
         self.assertIn(f"ERROR:rp2:The files that couldn't be moved back are in {staging_dirs[0].resolve()}", logs.output)
+
+    # The run ends abruptly while it moves its reports (e.g. it's killed), right after it moves the full report of the earlier run out of the
+    # output directory: nothing is undone. It had renamed the earlier opening allocation report and replaced the earlier Open Positions report
+    # (here with prices entered by hand), so the output directory mixes the reports of both runs, and the earlier Open Positions and full
+    # reports are only in the .replaced_ directory of the staging directory, which stays: deleting it would lose them (R10 of the third
+    # review of eprbell/rp2#155: the docs said that it could be deleted). Running RP2 again writes the reports of one run and leaves the
+    # staging directory as it is, so the reports in it can still be moved out, as the docs say.
+    def test_run_ended_abruptly_while_moving_its_reports(self) -> None:
+        self.assertEqual(self._run(self._first_input, _REACHES_THE_SWITCH), 0)
+        (self._report_dir / Path(_OPEN_POSITIONS_REPORT)).write_bytes(b"Open Positions report of the earlier run, with prices entered by hand")
+        os.utime(self._report_dir / Path(_ALLOCATION_REPORT), (_EARLIER_RUN_TIME, _EARLIER_RUN_TIME))
+        earlier_reports: Dict[str, bytes] = self._snapshot()
+        result: CompletedProcess[str] = self._run_and_end_abruptly(self._second_input, _REACHES_THE_SWITCH, f"replaced:{_FULL_REPORT}")
+        self.assertEqual(result.returncode, 9, result.stderr)
+        staging_dirs: List[Path] = list(self._report_dir.glob(".rp2_new_reports_*"))
+        self.assertEqual(len(staging_dirs), 1)
+        reports: Dict[str, bytes] = self._snapshot()
+        self.assertEqual(sorted(reports), sorted([_ALLOCATION_REPORT, _KEPT_ALLOCATION_REPORT, _OPEN_POSITIONS_REPORT, _TAX_REPORT, staging_dirs[0].name]))
+        self.assertEqual(reports[_KEPT_ALLOCATION_REPORT], earlier_reports[_ALLOCATION_REPORT])
+        self.assertNotEqual(reports[_OPEN_POSITIONS_REPORT], earlier_reports[_OPEN_POSITIONS_REPORT])
+        self.assertEqual(reports[_TAX_REPORT], earlier_reports[_TAX_REPORT])
+        replaced_dirs: List[Path] = list(staging_dirs[0].glob(".replaced_*"))
+        self.assertEqual(len(replaced_dirs), 1)
+        self.assertEqual(sorted(path.name for path in staging_dirs[0].iterdir()), sorted([_FULL_REPORT, _TAX_REPORT, replaced_dirs[0].name]))
+        replaced_reports: Dict[str, bytes] = {path.name: path.read_bytes() for path in replaced_dirs[0].iterdir()}
+        self.assertEqual(replaced_reports, {name: earlier_reports[name] for name in (_FULL_REPORT, _OPEN_POSITIONS_REPORT)})
+        # Running RP2 again: the reports of the new run are all in place (and it keeps the opening allocation report of the interrupted run,
+        # renamed), and the staging directory of the interrupted run is as it was.
+        self.assertEqual(self._run(self._second_input, _REACHES_THE_SWITCH), 0)
+        reports = self._snapshot()
+        self.assertTrue(set(_REPORTS) <= set(reports))
+        self.assertEqual(len(list(self._report_dir.glob(f"{_PREFIX}fifo_opening_allocation_*.ods"))), 2)
+        self.assertEqual({path.name: path.read_bytes() for path in replaced_dirs[0].iterdir()}, replaced_reports)
+
+    # The run ends abruptly before it moves any report, here when it starts to save the tax report, the last one: the output directory is as
+    # it was, and the staging directory, which stays, has no .replaced_ directory: it contains only reports of the interrupted run, so it can
+    # be deleted, as the docs say.
+    def test_run_ended_abruptly_while_writing_its_reports(self) -> None:
+        self.assertEqual(self._run(self._first_input, _REACHES_THE_SWITCH), 0)
+        earlier_reports: Dict[str, bytes] = self._snapshot()
+        result: CompletedProcess[str] = self._run_and_end_abruptly(self._second_input, _REACHES_THE_SWITCH, f"save:{_TAX_REPORT}")
+        self.assertEqual(result.returncode, 9, result.stderr)
+        staging_dirs: List[Path] = list(self._report_dir.glob(".rp2_new_reports_*"))
+        self.assertEqual(len(staging_dirs), 1)
+        self.assertEqual(self._snapshot(), {**earlier_reports, staging_dirs[0].name: b""})
+        self.assertEqual(sorted(path.name for path in staging_dirs[0].iterdir()), sorted(report for report in _REPORTS if report != _TAX_REPORT))
 
     # A run that doesn't reach the switch has no opening allocation: the report of the earlier run is kept, renamed with the time it was
     # written, so that it isn't mixed with the reports of this run. Before R10 it was deleted.
