@@ -24,9 +24,10 @@
 # - universal (e.g. JP) results are not affected by running the per-wallet code on the same input.
 # R11 of the second review of eprbell/rp2#155 made the histories include what can make results differ: purchases with fees and stated totals
 # (fiat_in_with_fee different from their value plus fee, R19 of that review), purchases at the same instant or price as an earlier one (ties
-# in the order of the methods, R13), and transfers whose fee is worth less than RP2's precision while its units cost more (R20). Only
-# purchases share an instant: universal and per-wallet application take a sale and a transfer at the same instant in different orders, by
-# design (see AccountingEngine and TransferAnalyzer), so the single-wallet results could differ for them.
+# in the order of the methods, R13), and transfers whose fee is worth less than RP2's precision while its units cost more (R20). TST-2 of
+# the third review added prices below $1 to purchases, sales and transfers (see _draw_price()). Only purchases share an instant: universal
+# and per-wallet application take a sale and a transfer at the same instant in different orders, by design (see AccountingEngine and
+# TransferAnalyzer), so the single-wallet results could differ for them.
 
 import unittest
 from datetime import datetime, timedelta, timezone
@@ -97,11 +98,19 @@ def _amount(draw: st.DrawFn, maximum: RP2Decimal) -> RP2Decimal:
     return RP2Decimal(draw(st.integers(min_value=1, max_value=int(maximum / _QUANTUM)))) * _QUANTUM
 
 
+# A price: from $1 to $500, or 1 time in 4 below $1, from $0.0001 to $0.9999 (e.g. a token worth a fraction of a dollar). Before (TST-2 of
+# the third review of eprbell/rp2#155), prices were $1 to $500, except for the worthless transfer fees (_CRASHED_PRICE).
+def _draw_price(draw: st.DrawFn) -> RP2Decimal:
+    if draw(st.integers(0, 3)) == 0:
+        return RP2Decimal(draw(st.integers(min_value=1, max_value=9999))) / RP2Decimal("10000")
+    return RP2Decimal(draw(st.integers(min_value=1, max_value=500)))
+
+
 # A purchase or an income in one of accounts: sometimes at the price of an earlier purchase (purchase_prices) and at the same instant as the
 # previous step, if it's a purchase too (ties in the order of the methods), and for a BUY sometimes with a fee and a stated total 1% to 5%
 # above or below its value plus fee. Example: 2 units at $100 with a $1 fee, stated as $195.
 def _draw_in_step(draw: st.DrawFn, accounts: List[Account], steps: List[_Step], purchase_prices: List[RP2Decimal]) -> _Step:
-    price = draw(st.sampled_from(purchase_prices)) if purchase_prices and draw(st.integers(0, 3)) == 0 else RP2Decimal(draw(st.integers(1, 500)))
+    price = draw(st.sampled_from(purchase_prices)) if purchase_prices and draw(st.integers(0, 3)) == 0 else _draw_price(draw)
     purchase_prices.append(price)
     account = draw(st.sampled_from(accounts))
     amount = _amount(draw, RP2Decimal("10"))
@@ -128,7 +137,7 @@ def _histories(draw: st.DrawFn, accounts: List[Account], round_trips: bool = Fal
     for _ in range(draw(st.integers(min_value=min_steps, max_value=18))):
         funded = [account for account in accounts if balances[account] >= _QUANTUM * RP2Decimal("2")]
         kind = draw(st.sampled_from(["in", "out", "intra"])) if funded else "in"
-        price = RP2Decimal(draw(st.integers(min_value=1, max_value=500)))
+        price = _draw_price(draw)
         if kind == "in":
             in_step: _Step = _draw_in_step(draw, accounts, steps, purchase_prices)
             steps.append(in_step)

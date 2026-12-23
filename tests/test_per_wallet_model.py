@@ -19,7 +19,8 @@
 # 2026, and use a different accounting method in each year. They include transactions at the same instant, purchase fees, purchases with a
 # stated total (fiat_in_with_fee, different from their value plus fee), income, sales of part or all of a wallet, transfers with fees (also
 # of everything sent, and fees worth less than RP2's precision whose coins cost more) and transfers back to where the coins came from. R11 of
-# the second review of eprbell/rp2#155 added the stated totals (R19 of that review) and the worthless fees (R20).
+# the second review of eprbell/rp2#155 added the stated totals (R19 of that review) and the worthless fees (R20), and TST-2 of the third
+# review prices below $1 for purchases, sales and transfers (see _draw_price()).
 #
 # What the histories don't cover: they run from November 2024 to February 2026, so they have no purchase on February 29th and not the case
 # of a purchase on February 28th sold on February 29th of the next year (R15 of the second review, still open): passing these tests doesn't
@@ -156,6 +157,16 @@ def _amount(draw: st.DrawFn, maximum: RP2Decimal) -> RP2Decimal:
     return RP2Decimal(draw(st.integers(min_value=1, max_value=int(maximum / _QUANTUM)))) * _QUANTUM
 
 
+# The price of the step with the given index: from $1 to $500, or 1 time in 4 below $1, from $0.0001 to $0.9999 (e.g. a token worth a
+# fraction of a dollar), plus a small amount that depends on the index, so that two steps have the same price only when a purchase takes the
+# price of an earlier one. Example: $37.004 or $0.120004 for the step of index 4. Before (TST-2 of the third review of eprbell/rp2#155),
+# prices were $1 to $500, except for the worthless transfer fees (_CRASHED_PRICE).
+def _draw_price(draw: st.DrawFn, index: int) -> RP2Decimal:
+    if draw(st.integers(0, 3)) == 0:
+        return RP2Decimal(draw(st.integers(min_value=1, max_value=9999))) / RP2Decimal("10000") + RP2Decimal(index) / RP2Decimal("1000000")
+    return RP2Decimal(draw(st.integers(min_value=1, max_value=500))) + RP2Decimal(index) / RP2Decimal("1000")
+
+
 # The stated total of a purchase worth value with its fee (its fiat_in_with_fee), sometimes: 1% to 5% above or below value, or None.
 def _draw_stated_total(draw: st.DrawFn, value: RP2Decimal) -> Optional[RP2Decimal]:
     if draw(st.integers(0, 3)) != 0:
@@ -184,7 +195,7 @@ def _histories(draw: st.DrawFn, report_after_switch: bool = False) -> _History:
         timestamp = _FIRST_INSTANT + timedelta(hours=offset)
         if steps and _PER_WALLET_RANK[kind] >= _PER_WALLET_RANK[steps[-1].kind] and draw(st.integers(0, 3)) == 0:
             timestamp = steps[-1].timestamp
-        price = RP2Decimal(draw(st.integers(min_value=1, max_value=500))) + RP2Decimal(index) / RP2Decimal("1000")
+        price = _draw_price(draw, index)
         if kind == "in":
             if purchase_prices and draw(st.integers(0, 3)) == 0:
                 price = draw(st.sampled_from(purchase_prices))
