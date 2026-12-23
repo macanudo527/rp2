@@ -21,7 +21,7 @@
   * [Generic](#generic)
   * [Ireland](#ireland)
   * [Japan](#japan)
-  * [Spain](#Spain)
+  * [Spain](#spain)
   * [USA](#usa)
     * [Income and Conversions](#income-and-conversions)
     * [Per-Wallet Application from 2025](#per-wallet-application-from-2025)
@@ -85,7 +85,7 @@ RP2 support for Japan includes the following features:
   * [Total Average Method](https://en.wikipedia.org/wiki/Average_cost_method).
 * [Output generators](https://github.com/eprbell/rp2/blob/main/docs/output_files.md):
   * [rp2_full_report](https://github.com/eprbell/rp2/blob/main/docs/output_files.md#rp2-full-report-transparent-computation): comprehensive report (valid for any country), with complete transaction history, lot relationships/fractions and computation details;
-  * [tax_report_jp](https://github.com/eprbell/rp2/blob/main/docs/output_files.md#tax-report-jp-advisor-friendly-report): Japan-specific tax report meant to be read by tax preparers;
+  * [tax_report_jp](https://github.com/eprbell/rp2/blob/main/docs/output_files.md#tax-report-jp-nta-friendly-report): Japan-specific tax report meant to be read by tax preparers;
   * [open_positions](https://github.com/eprbell/rp2/blob/main/docs/output_files.md#open-positions-report-unrealized-gains): report on assets with non-zero crypto balance (valid for any country): unrealized gains / losses, portfolio weighting, and more.
 
 ### Spain
