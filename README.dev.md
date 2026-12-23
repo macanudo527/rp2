@@ -295,7 +295,7 @@ Accounting method plugins modify the behavior of the tax engine. They pair in/ou
 
 In RP2 there are two accounting method flavors:
 * Chronological: these methods sort the in-lots based on their chronological order and have O(n) complexity. FIFO is an example of this type.
-* Feature-dependent: these methods sort in-lots according to a specific criterion that depends on the features of the current out-lot, such as spot price or date of sale, and have O(n*log(n)) complexity. HIFO (Highest-Index-First-Out) is an example of this type.
+* Feature-dependent: these methods sort in-lots by a feature of each in-lot, such as its spot price (HIFO and LOFO), its cost basis per unit (HIFO_BASIS and LOFO_BASIS) or its acquisition date (LIFO, newest first), with the tie rule of `get_lot_sort_key()` (see below), and have O(n*log(n)) complexity. HIFO (Highest In, First Out) is an example of this type: it takes first the lot with the highest spot price.
 
 The RP2 accounting engine automatically provides the following common functionality for all plugins:
 * ensure the date of the selected acquired lot is always before or on the date of the sold lot;
