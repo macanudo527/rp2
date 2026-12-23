@@ -24,7 +24,9 @@
 #
 # What the histories don't cover: they run from November 2024 to February 2026, so they have no purchase on February 29th and not the case
 # of a purchase on February 28th sold on February 29th of the next year (R15 of the second review, still open): passing these tests doesn't
-# settle it.
+# settle it. They seldom have a long-term disposal, a transaction whose tax year differs from its year in UTC, or same-instant transactions
+# in the order that matters: TST-3 of the third review added boundary cases with them, which every run checks (see _BOUNDARY_CASES), and
+# the engine test also compares the holding period of each disposal (see _get_long_term_pairings()).
 #
 # The model below is a direct, simple simulation of the documented rules (docs/user_faq.md, "How Do I Use Per-Wallet Application?"):
 # - before the switch, one pool of lots: every disposal (a sale with its fee, the fee of a transfer) takes coins from the lots acquired up to
@@ -518,6 +520,135 @@ def _close(first: RP2Decimal, second: RP2Decimal) -> bool:
     return abs(first - second) <= _TOLERANCE
 
 
+# The holding period of each disposal of the model (each pairing with a lot): long-term (True) if it happens after the first anniversary of
+# the acquisition date of its lot, both dates in the tax time zone (the US rule). Example: a lot bought on November 20, 2024 is short-term
+# when sold on November 20, 2025 and long-term from November 21, 2025.
+def _get_long_term_pairings(history: _History, model: _ModelResult) -> Dict[_PairingKey, bool]:
+    zone = ZoneInfo(history.zone)
+    event_2_date = {_unique_id(row): step.timestamp.astimezone(zone).date() for row, step in enumerate(history.steps, start=1)}
+    result: Dict[_PairingKey, bool] = {}
+    for key in model.pairings:
+        if key.lot_id:
+            acquired = model.lots[key.lot_id].timestamp.astimezone(zone).date()
+            result[key] = event_2_date[key.taxable_event_id] > acquired.replace(year=acquired.year + 1)
+    return result
+
+
+# Steps of the boundary cases: a purchase, a sale and a transfer (amount sent and fee) of coins at the given price, at the given instant.
+def _buy(instant: str, account: Account, amount: str, price: str) -> _Step:
+    return _Step("in", datetime.fromisoformat(instant), account, account, RP2Decimal(amount), ZERO, RP2Decimal(price), ZERO, "Buy")
+
+
+def _sell(instant: str, account: Account, amount: str, price: str) -> _Step:
+    return _Step("out", datetime.fromisoformat(instant), account, account, RP2Decimal(amount), ZERO, RP2Decimal(price), ZERO, "Sell")
+
+
+def _send(instant: str, account: Account, to_account: Account, amount: str, fee: str, price: str) -> _Step:
+    return _Step("intra", datetime.fromisoformat(instant), account, to_account, RP2Decimal(amount), RP2Decimal(fee), RP2Decimal(price), ZERO, "Move")
+
+
+# A boundary case: its steps in the given tax time zone, with the given methods of 2024, 2025 and 2026, FIFO for the allocation at the switch
+# and no date filter.
+def _boundary_case(zone: str, steps: List[_Step], methods: Tuple[str, str, str] = ("fifo", "fifo", "fifo")) -> _History:
+    return _History(steps, zone, {2024: methods[0], 2025: methods[1], 2026: methods[2]}, "fifo", tuple(_ACCOUNTS), None)
+
+
+# Cases that the random histories seldom have (TST-3 of the third review of eprbell/rp2#155): in a sample of them, 1.9% had a long-term
+# disposal and 0.2% a transaction whose tax year differs from its year in UTC, and same-instant transactions in the order that matters were
+# rare. Lot A costs $100 and lot B $300 in the cases that have two lots, so that the lot that a sale takes shows the method and the order.
+_BOUNDARY_CASES: Dict[str, _History] = {
+    # A lot bought on November 20, 2024 is short-term when sold on its first anniversary, and long-term the day after.
+    "anniversary in UTC": _boundary_case(
+        "UTC",
+        [
+            _buy("2024-11-20T12:00:00+00:00", _COINBASE, "2", "100"),
+            _sell("2025-11-20T12:00:00+00:00", _COINBASE, "1", "200"),
+            _sell("2025-11-21T12:00:00+00:00", _COINBASE, "1", "200"),
+        ],
+    ),
+    # 3 AM UTC on November 21, 2025 is still November 20 in New York: that sale is on the anniversary, so short-term, although its date in
+    # UTC is the day after.
+    "anniversary in New York": _boundary_case(
+        "America/New_York",
+        [
+            _buy("2024-11-20T17:00:00+00:00", _COINBASE, "2", "100"),
+            _sell("2025-11-21T03:00:00+00:00", _COINBASE, "1", "200"),
+            _sell("2025-11-21T17:00:00+00:00", _COINBASE, "1", "200"),
+        ],
+    ),
+    # 3 AM UTC on January 1, 2025 is December 31, 2024 in New York: the sale is before the switch, with the method of 2024 (FIFO: lot A), not
+    # after it with the method of 2025 (LIFO: lot B).
+    "New Year 2025 in New York": _boundary_case(
+        "America/New_York",
+        [
+            _buy("2024-12-01T12:00:00+00:00", _COINBASE, "1", "100"),
+            _buy("2024-12-02T12:00:00+00:00", _COINBASE, "1", "300"),
+            _sell("2025-01-01T03:00:00+00:00", _COINBASE, "1", "200"),
+        ],
+        ("fifo", "lifo", "fifo"),
+    ),
+    # 8 PM UTC on December 31, 2024 is January 1, 2025 in Tokyo: the sale is after the switch, with the method of 2025 (LIFO: lot B).
+    "New Year 2025 in Tokyo": _boundary_case(
+        "Asia/Tokyo",
+        [
+            _buy("2024-12-01T12:00:00+00:00", _COINBASE, "1", "100"),
+            _buy("2024-12-02T12:00:00+00:00", _COINBASE, "1", "300"),
+            _sell("2024-12-31T20:00:00+00:00", _COINBASE, "1", "200"),
+        ],
+        ("fifo", "lifo", "fifo"),
+    ),
+    # The same at the start of 2026, when the method changes from HIFO (lot B) to LOFO (lot A): in New York the sale is in 2025 (HIFO).
+    "New Year 2026 in New York": _boundary_case(
+        "America/New_York",
+        [
+            _buy("2025-03-01T12:00:00+00:00", _COINBASE, "1", "100"),
+            _buy("2025-03-02T12:00:00+00:00", _COINBASE, "1", "300"),
+            _sell("2026-01-01T03:00:00+00:00", _COINBASE, "1", "200"),
+        ],
+        ("fifo", "hifo", "lofo"),
+    ),
+    # In Tokyo the sale is in 2026 (LOFO).
+    "New Year 2026 in Tokyo": _boundary_case(
+        "Asia/Tokyo",
+        [
+            _buy("2025-03-01T12:00:00+00:00", _COINBASE, "1", "100"),
+            _buy("2025-03-02T12:00:00+00:00", _COINBASE, "1", "300"),
+            _sell("2025-12-31T20:00:00+00:00", _COINBASE, "1", "200"),
+        ],
+        ("fifo", "hifo", "lofo"),
+    ),
+    # Per-wallet application processes a transfer before a sale at the same instant: Kraken sells the coin that it receives.
+    "transfer and sale at the same instant, after the switch": _boundary_case(
+        "UTC",
+        [
+            _buy("2025-02-01T12:00:00+00:00", _COINBASE, "2", "100"),
+            _send("2025-03-01T12:00:00+00:00", _COINBASE, _KRAKEN, "1", "0", "150"),
+            _sell("2025-03-01T12:00:00+00:00", _KRAKEN, "1", "150"),
+        ],
+    ),
+    # Universal application processes a sale before a transfer at the same instant: with FIFO the sale takes lot A, then the fee of the
+    # transfer takes coins of lot B.
+    "transfer and sale at the same instant, before the switch": _boundary_case(
+        "UTC",
+        [
+            _buy("2024-11-20T12:00:00+00:00", _COINBASE, "1", "100"),
+            _buy("2024-11-21T12:00:00+00:00", _COINBASE, "1", "300"),
+            _send("2024-12-10T12:00:00+00:00", _COINBASE, _KRAKEN, "0.5", "0.1", "200"),
+            _sell("2024-12-10T12:00:00+00:00", _COINBASE, "1", "200"),
+        ],
+    ),
+    # A purchase comes before a sale at the same instant: with LIFO the sale takes the coin just bought (lot B).
+    "purchase and sale at the same instant": _boundary_case(
+        "UTC",
+        [
+            _buy("2025-02-01T12:00:00+00:00", _COINBASE, "1", "100"),
+            _buy("2025-03-01T12:00:00+00:00", _COINBASE, "1", "300"),
+            _sell("2025-03-01T12:00:00+00:00", _COINBASE, "1", "200"),
+        ],
+        ("fifo", "lifo", "lifo"),
+    ),
+}
+
 _SETTINGS = settings(max_examples=150, deadline=None, suppress_health_check=[HealthCheck.too_slow, HealthCheck.data_too_large])
 _REPORT_SETTINGS = settings(max_examples=40, deadline=None, suppress_health_check=[HealthCheck.too_slow, HealthCheck.data_too_large])
 
@@ -530,21 +661,36 @@ class TestPerWalletModel(unittest.TestCase):
     @_SETTINGS
     @given(history=_histories())
     def test_engine_matches_the_model(self, history: _History) -> None:
+        self._check_engine(history)
+
+    # The same for the boundary cases (see _BOUNDARY_CASES), which every run checks.
+    def test_boundary_cases(self) -> None:
+        for name, history in _BOUNDARY_CASES.items():
+            with self.subTest(case=name):
+                self._check_engine(history)
+
+    def _check_engine(self, history: _History) -> None:
         model = _run_model(history)
         _, computed_data = _compute(history)
 
-        # Disposals and income: coins and cost basis of each lot used by each taxable event.
+        # Disposals and income: coins and cost basis of each lot used by each taxable event, and the holding period of each disposal (see
+        # _get_long_term_pairings()).
         got_coins: _Pairings = {}
         got_basis: Dict[_PairingKey, RP2Decimal] = {}
+        got_long_term: Dict[_PairingKey, bool] = {}
         for gain_loss in computed_data.gain_loss_set:
             assert isinstance(gain_loss, GainLoss)
             key = _PairingKey(gain_loss.taxable_event.unique_id, gain_loss.acquired_lot.original_lot.unique_id if gain_loss.acquired_lot else "")
             got_coins[key] = got_coins.get(key, ZERO) + gain_loss.crypto_amount
             got_basis[key] = got_basis.get(key, ZERO) + (gain_loss.fiat_cost_basis if gain_loss.acquired_lot else ZERO)
+            if gain_loss.acquired_lot:
+                long_term = gain_loss.is_long_term_capital_gains()
+                self.assertEqual(got_long_term.setdefault(key, long_term), long_term, msg=f"{key}: pieces with different holding periods")
         self.assertEqual(got_coins, model.pairings)
         for key, coins in model.pairings.items():
             want_basis = coins * model.lots[key.lot_id].cost_per_coin if key.lot_id else ZERO
             self.assertTrue(_close(got_basis[key], want_basis), msg=f"{key}: {got_basis[key]} != {want_basis}")
+        self.assertEqual(got_long_term, _get_long_term_pairings(history, model))
 
         # Holdings: RP2 has none (universal application) if the report ends before the switch.
         wallet_lots = computed_data.wallet_lots
@@ -642,12 +788,10 @@ class TestPerWalletModel(unittest.TestCase):
         # taxable event, acquisition date (column 2) and holding period (column 14): coins (column 0) and cost basis (column 5).
         zone = ZoneInfo(history.zone)
         want_rows: Dict[Tuple[str, str, str], Tuple[RP2Decimal, RP2Decimal]] = {}
-        event_2_date = {_unique_id(row): step.timestamp.astimezone(zone).date() for row, step in enumerate(history.steps, start=1)}
+        long_term_pairings = _get_long_term_pairings(history, model)
         for (event_id, unique_id), coins in model.pairings.items():
             acquired = model.lots[unique_id].timestamp.astimezone(zone).date() if unique_id else None
-            disposed = event_2_date[event_id]
-            # US holding period: long term if sold after the first anniversary of the acquisition date.
-            term = "LONG" if acquired is not None and disposed > acquired.replace(year=acquired.year + 1) else "SHORT"
+            term = "LONG" if long_term_pairings.get(_PairingKey(event_id, unique_id), False) else "SHORT"
             key3 = (event_id, acquired.strftime("%m/%d/%Y") if acquired else "", term)
             held_coins, held_basis = want_rows.get(key3, (ZERO, ZERO))
             want_rows[key3] = (held_coins + coins, held_basis + (coins * model.lots[unique_id].cost_per_coin if unique_id else ZERO))
