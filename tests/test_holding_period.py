@@ -203,8 +203,9 @@ class TestHoldingPeriod(AbstractPerWalletTest):
                 _Case("bought on March 1st, 2024: the anniversary (365 days)", "2024-03-01T12:00:00+00:00", "2025-03-01T12:00:00+00:00", False),
                 _Case("bought on March 1st, 2024: the following day", "2024-03-01T12:00:00+00:00", "2025-03-02T12:00:00+00:00", True),
                 _Case("bought on February 28th, 2023: the anniversary", "2023-02-28T12:00:00+00:00", "2024-02-28T12:00:00+00:00", False),
-                # The day after the anniversary is February 29th. Rev. Rul. 66-7 counts a holding period that starts on the first day of a month
-                # in calendar months, which would make this sale short-term (long-term from March 1st): see the question in R15's reply.
+                # The day after the anniversary is February 29th. Not settled (R15 of the review, FU-8): for a purchase on the last day of a month,
+                # Rev. Rul. 66-7 and Caspe v. United States count whole calendar months, which would make this sale short-term (long-term from
+                # March 1st), but they are about the six-month period of their time. See the US holding period in docs/supported_countries.md.
                 _Case("bought on February 28th, 2023: February 29th, 2024", "2023-02-28T12:00:00+00:00", "2024-02-29T12:00:00+00:00", True),
                 _Case("bought on February 28th, 2023: March 1st, 2024", "2023-02-28T12:00:00+00:00", "2024-03-01T12:00:00+00:00", True),
             ],
