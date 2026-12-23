@@ -450,6 +450,8 @@ class TestPerWalletReports(AbstractPerWalletTest):
     # Exchange" sheet), that the per-unit cost basis is cost basis / balance, and that the wallets add up to the holder's row. The report shows
     # the holdings at the end of the report's to date (not the final ones), whatever its from date. If the to date is before 2025, the report
     # shows them like universal application always did (each wallet gets the average cost), and so do assets in universal application.
+    # In universal application with a from date, the cost basis leaves out the lots bought before it (FU-2, a documented limitation: see the
+    # last case).
     def test_open_positions_show_each_wallet_actual_cost_basis(self) -> None:
         class _Case(NamedTuple):
             description: str
@@ -526,6 +528,14 @@ class TestPerWalletReports(AbstractPerWalletTest):
                 want_by_exchange=[("Bob", "Coinbase", "1.0", "100.0"), ("Bob", "Kraken", "1.0", "1000.0")],
             ),
             _Case(
+                # One purchase before the from date and one after it: both coins are held at the to date, each with its own cost basis.
+                description="from date between the purchases: both are shown, each wallet with its own cost basis",
+                transactions=[buy_100_coinbase, _In("i2", "2025-03-01T00:00:00+00:00", "Kraken", "Buy", "1000", "1")],
+                from_date=date(2025, 2, 1),
+                want_by_asset=[("Bob", "2.0", "1100.0")],
+                want_by_exchange=[("Bob", "Coinbase", "1.0", "100.0"), ("Bob", "Kraken", "1.0", "1000.0")],
+            ),
+            _Case(
                 # At the switch the coins bought in 2024 are allocated in FIFO order to Kraken first, then to Coinbase (the configured wallet
                 # order): Kraken gets the $100 coin bought in Coinbase and Coinbase the $1,000 coin bought in Kraken. They keep their dates.
                 description="coins bought before 2025: the allocation at the switch decides each wallet's cost basis",
@@ -553,6 +563,22 @@ class TestPerWalletReports(AbstractPerWalletTest):
                 universal=True,
                 want_by_asset=[("Bob", "2.0", "1100.0")],
                 want_by_exchange=[("Bob", "Coinbase", "1.0", "550.0"), ("Bob", "Kraken", "1.0", "550.0")],
+            ),
+            _Case(
+                # FU-2, a limitation of universal application that RP2 1.7.2 has too (see Open Positions in docs/output_files.md): with a from
+                # date, the cost basis counts only the lots acquired from that date ($1,000 here), but the balances count every coin held at the
+                # to date (2), so each wallet shows $500 instead of $550, and the holder $1,000 instead of $1,100. This case pins the documented
+                # numbers: when the limitation is fixed, it fails, and the docs must change with it.
+                description="universal application with a from date between the purchases: the lot bought before it is left out (FU-2)",
+                transactions=[
+                    _In("i1", "2024-03-01T00:00:00+00:00", "Coinbase", "Buy", "100", "1"),
+                    _In("i2", "2024-09-01T00:00:00+00:00", "Kraken", "Buy", "1000", "1"),
+                ],
+                universal=True,
+                from_date=date(2024, 6, 1),
+                to_date=date(2024, 12, 31),
+                want_by_asset=[("Bob", "2.0", "1000.0")],
+                want_by_exchange=[("Bob", "Coinbase", "1.0", "500.0"), ("Bob", "Kraken", "1.0", "500.0")],
             ),
         ]
 
