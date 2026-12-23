@@ -404,8 +404,8 @@ def _get_lot_costs_and_dates(transactions: List[object]) -> Dict[str, Tuple[RP2D
 
 
 # Whether coins bought on acquisition_date (e.g. "2024-01-02") and sold on _SALE_DATE are long-term, computed independently of the US plugin:
-# the sale must be after the first anniversary of the purchase (the same month and day a year later: none of these purchases is on
-# February 29th). Example: bought on January 2nd, 2024, sold on January 3rd, 2025: long-term; bought on January 3rd, 2024: short-term.
+# the sale must be after the first anniversary of the purchase (the same month and day a year later: none of these purchases is at the end
+# of February). Example: bought on January 2nd, 2024, sold on January 3rd, 2025: long-term; bought on January 3rd, 2024: short-term.
 def _is_long_term(acquisition_date: str) -> bool:
     purchase: date = date.fromisoformat(acquisition_date)
     return _SALE_DATE > purchase.replace(year=purchase.year + 1)

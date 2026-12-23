@@ -13,7 +13,7 @@
 # limitations under the License.
 
 
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from typing import List, Optional, Set
 
 from dateutil.relativedelta import relativedelta
@@ -89,13 +89,20 @@ class US(AbstractCountry):
     # dates (the timestamps are in the tax time zone, see Configuration.tax_timezone), the same used for tax years. RP2 1.7.2 counted 365 days
     # instead (see CHANGELOG.md and test_holding_period.py).
     #
-    # Not settled (R15 of the review of eprbell/rp2#155, FU-8): bought 2023-02-28, sold 2024-02-29. This rule says long-term, because the sale is
-    # after the anniversary. But for a purchase on the last day of a month, Rev. Rul. 66-7 and Caspe v. United States (694 F.2d 1116, 8th
-    # Cir. 1982) count whole calendar months, here March 2023 to February 2024: the sale would be short-term, and long-term from March 1st.
-    # They are about the six-month period of their time, and no source found covers this case with the one-year period (see the sources in
-    # docs/supported_countries.md).
+    # A purchase on the last day of a month is counted in whole calendar months, whatever their length, so its year ends on the last day of
+    # that month a year later. That differs from the anniversary only for February 28th before a leap year: bought 2023-02-28, the year is
+    # March 2023 to February 2024, so 2024-02-29 is still short-term, and it's long-term from 2024-03-01.
+    #
+    # Not settled (R15 of the review of eprbell/rp2#155, FU-8): that's how Rev. Rul. 66-7 and Caspe v. United States (694 F.2d 1116, 8th Cir.
+    # 1982) count, but they are about the six-month period of their time, and no source found covers this case with the one-year period (see
+    # the sources in docs/supported_countries.md).
     def is_long_term_capital_gain(self, acquisition_timestamp: datetime, disposal_timestamp: datetime) -> bool:
-        return disposal_timestamp.date() > acquisition_timestamp.date() + relativedelta(years=1)
+        acquisition_date: date = acquisition_timestamp.date()
+        last_short_term_date: date = acquisition_date + relativedelta(years=1)
+        if (acquisition_date + timedelta(days=1)).day == 1:
+            # relativedelta(day=31) means the last day of the month: e.g. 2024-02-28 becomes 2024-02-29.
+            last_short_term_date += relativedelta(day=31)
+        return disposal_timestamp.date() > last_short_term_date
 
     # Default accounting method to use if the user doesn't specify one on the command line
     def get_default_accounting_method(self) -> str:

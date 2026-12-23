@@ -21,10 +21,13 @@
 # - The US compares calendar dates: long-term means held more than 1 year (IRC §1222), counted from the day after the purchase and
 #   including the day of the sale (IRS Publication 544), so a sale is long-term only if its date is after the first anniversary of the
 #   purchase date. Example: bought on 2023-03-01, a sale on 2024-03-01 is short-term (although 366 days passed, because of February 29th) and
-#   a sale on 2024-03-02 is long-term. RP2 1.7.2 counted 365 days instead: test_us_rule_compared_with_rp2_1_7_2 shows which results change.
+#   a sale on 2024-03-02 is long-term. A purchase on the last day of a month is counted in whole calendar months: bought on 2023-02-28, a sale
+#   on 2024-02-29 is short-term and a sale on 2024-03-01 is long-term (the sources don't settle this case, see test_us_leap_year_boundaries).
+#   RP2 1.7.2 counted 365 days instead: test_us_rule_compared_with_rp2_1_7_2 shows which results change.
 
 import os
 import unittest
+from calendar import monthrange
 from datetime import date, datetime, time, timedelta, timezone
 from typing import Dict, Iterator, List, NamedTuple
 from unittest.mock import patch
@@ -68,6 +71,21 @@ def _anniversary(day: date) -> date:
     if day.month == 2 and day.day == 29:
         return date(day.year + 1, 2, 28)
     return date(day.year + 1, day.month, day.day)
+
+
+# The last day of a number of full months of holding, computed independently of the US plugin. The months start on the day after the
+# purchase, and the last one ends "on the date before the corresponding date in the next succeeding month (or in another succeeding month),
+# or, if a particular succeeding month does not have such a corresponding date, [...] on the last day of such particular succeeding month"
+# (the definition of a full month in Treas. Reg. §1.1250-1(d)(4), which is about depreciable real property). Example: for a purchase on
+# 2023-02-28 the months start on 2023-03-01, and the twelfth ends on 2024-02-29, the date before 2024-03-01.
+def _get_end_of_full_months(purchase_day: date, months: int) -> date:
+    first_day = purchase_day + timedelta(days=1)
+    year = first_day.year + (first_day.month - 1 + months) // 12
+    month = (first_day.month - 1 + months) % 12 + 1
+    days_in_month = monthrange(year, month)[1]
+    if first_day.day > days_in_month:
+        return date(year, month, days_in_month)
+    return date(year, month, first_day.day) - timedelta(days=1)
 
 
 # A purchase, a sale and whether the sale is long-term.
@@ -203,18 +221,54 @@ class TestHoldingPeriod(AbstractPerWalletTest):
                 _Case("bought on March 1st, 2024: the anniversary (365 days)", "2024-03-01T12:00:00+00:00", "2025-03-01T12:00:00+00:00", False),
                 _Case("bought on March 1st, 2024: the following day", "2024-03-01T12:00:00+00:00", "2025-03-02T12:00:00+00:00", True),
                 _Case("bought on February 28th, 2023: the anniversary", "2023-02-28T12:00:00+00:00", "2024-02-28T12:00:00+00:00", False),
-                # The day after the anniversary is February 29th. Not settled (R15 of the review, FU-8): for a purchase on the last day of a month,
-                # Rev. Rul. 66-7 and Caspe v. United States count whole calendar months, which would make this sale short-term (long-term from
-                # March 1st), but they are about the six-month period of their time. See the US holding period in docs/supported_countries.md.
-                _Case("bought on February 28th, 2023: February 29th, 2024", "2023-02-28T12:00:00+00:00", "2024-02-29T12:00:00+00:00", True),
+                # Bought on the last day of a month: the year is twelve whole calendar months, March 2023 to February 2024, so February 29th is
+                # still short-term, although it's after the anniversary. Not settled (R15 of the review, FU-8): that's how Rev. Rul. 66-7 and
+                # Caspe v. United States count, but they are about the six-month period of their time. See the US holding period in
+                # docs/supported_countries.md.
+                _Case("bought on February 28th, 2023: February 29th, 2024", "2023-02-28T12:00:00+00:00", "2024-02-29T12:00:00+00:00", False),
                 _Case("bought on February 28th, 2023: March 1st, 2024", "2023-02-28T12:00:00+00:00", "2024-03-01T12:00:00+00:00", True),
             ],
         )
 
+    # _get_end_of_full_months(), which the next test compares the US rule with, gives the results of the examples in the sources.
+    def test_full_months_of_the_sources(self) -> None:
+        for source, purchase_day, months, end in [
+            # "an asset acquired on April 30, 1963, must not have been disposed of before November 1, 1963"
+            ("Rev. Rul. 66-7", date(1963, 4, 30), 6, date(1963, 10, 31)),
+            # "the six month period concluded with the sixth month, May, 1973, that is to say, on May 31, 1973"
+            ("Caspe v. United States", date(1972, 11, 30), 6, date(1973, 5, 31)),
+            # "beginning on October 17, 1960, and ending on November 16, 1960, the property is considered held 21 full months"
+            ("Treas. Reg. §1.1250-1(d)(5), Example 1", date(1959, 1, 17), 21, date(1960, 10, 17)),
+            # "beginning on February 29, 1968, and ending on March 30, 1968, the property is considered held 1 full month"
+            ("Treas. Reg. §1.1250-1(d)(5), Example 2", date(1968, 1, 31), 1, date(1968, 2, 29)),
+            # Bought on June 17, 2024 and sold on June 17, 2025: not more than 1 year.
+            ("IRS Publication 544", date(2024, 6, 17), 12, date(2025, 6, 17)),
+        ]:
+            with self.subTest(source=source):
+                self.assertEqual(_get_end_of_full_months(purchase_day, months), end)
+
+    # One year is twelve full months, for every purchase date from 2009 to 2040: a sale on their last day is short-term, and a sale on the day
+    # after is long-term. Their last day is the anniversary of the purchase, except for a purchase on February 28th before a leap year.
+    def test_us_rule_counts_twelve_full_months(self) -> None:
+        us = US()
+        got_exceptions: List[str] = []
+        purchase_day = date(2009, 1, 1)
+        while purchase_day <= date(2040, 12, 31):
+            purchase = datetime.combine(purchase_day, time(12), tzinfo=timezone.utc)
+            last_day = _get_end_of_full_months(purchase_day, 12)
+            for days, is_long_term in [(-1, False), (0, False), (1, True), (2, True)]:
+                sale = datetime.combine(last_day + timedelta(days=days), time(12), tzinfo=timezone.utc)
+                self.assertEqual(us.is_long_term_capital_gain(purchase, sale), is_long_term, msg=f"bought {purchase_day}, sold {sale.date()}")
+            if last_day != _anniversary(purchase_day):
+                got_exceptions.append(f"{purchase_day} {last_day}")
+            purchase_day += timedelta(days=1)
+        want_exceptions: List[str] = [f"{leap_year - 1}-02-28 {leap_year}-02-29" for leap_year in range(2012, 2041, 4)]
+        self.assertEqual(got_exceptions, want_exceptions)
+
     # Historical results: RP2 1.7.2 counted 365 days of 24 hours, also before 2025. Compared with it, the US rule changes only sales on the
-    # anniversary of the purchase date and, when February 29th is in between (366 days to the anniversary), on the day before it: all of them
-    # from long-term to short-term. Checked for every purchase date from 2015 to 2024 at noon, with sales from 363 to 368 days later an hour
-    # before, at and after noon.
+    # anniversary of the purchase date, on the day before it when February 29th is in between (366 days to the anniversary), and on February
+    # 29th for a purchase on February 28th of the year before: all of them from long-term to short-term. Checked for every purchase date from
+    # 2015 to 2024 at noon, with sales from 363 to 368 days later an hour before, at and after noon.
     def test_us_rule_compared_with_rp2_1_7_2(self) -> None:
         us = US()
         changed_count = 0
@@ -237,6 +291,9 @@ class TestHoldingPeriod(AbstractPerWalletTest):
                     on_anniversary = sale.date() == anniversary
                     on_day_before = sale.date() == anniversary - timedelta(days=1)
                     expected_change = (on_anniversary and (at_noon_or_later or has_february_29)) or (on_day_before and has_february_29 and at_noon_or_later)
+                    # Bought on February 28th and sold on February 29th, at least 365 days and 23 hours later.
+                    if (purchase_day.month, purchase_day.day, sale.month, sale.day) == (2, 28, 2, 29):
+                        expected_change = True
                     self.assertEqual(got != rp2_1_7_2, expected_change, msg=message)
                     if got != rp2_1_7_2:
                         changed_count += 1
@@ -244,15 +301,19 @@ class TestHoldingPeriod(AbstractPerWalletTest):
         self.assertGreater(changed_count, 0)
 
     # Historical results through universal application (a report without per-wallet settings, all before 2025), with FIFO: the sales on the
-    # anniversary and on the day before it (February 29th in between) are short-term, while RP2 1.7.2 reported them as long-term.
+    # anniversary, on the day before it (February 29th in between) and on February 29th for a purchase on February 28th are short-term, while
+    # RP2 1.7.2 reported them as long-term.
     def test_us_historical_results(self) -> None:
         configuration = _create_configuration(None)
         transactions: List[object] = [
             _In("i1", "2022-06-17T12:00:00+00:00", "Coinbase", "Buy", "100", "1"),
+            _In("i4", "2023-02-28T12:00:00+00:00", "Coinbase", "Buy", "100", "1"),
             _In("i2", "2023-03-01T12:00:00+00:00", "Coinbase", "Buy", "100", "1"),
             _In("i3", "2023-06-01T12:00:00+00:00", "Coinbase", "Buy", "100", "1"),
             # The anniversary, an hour after the purchase's time of day: 365 days and 1 hour (1.7.2: long-term).
             _Out("o1", "2023-06-17T13:00:00+00:00", "Coinbase", "200", "1"),
+            # Bought on February 28th, sold on February 29th: 366 days (1.7.2: long-term).
+            _Out("o4", "2024-02-29T12:00:00+00:00", "Coinbase", "200", "1"),
             # The day after the anniversary: 367 days (1.7.2: long-term too).
             _Out("o2", "2024-03-02T12:00:00+00:00", "Coinbase", "200", "1"),
             # The day before the anniversary, with February 29th in between: 365 days (1.7.2: long-term).
@@ -264,6 +325,7 @@ class TestHoldingPeriod(AbstractPerWalletTest):
             _GainLoss("o1", "i1", "1", "100", "100", False),
             _GainLoss("o2", "i2", "1", "100", "100", True),
             _GainLoss("o3", "i3", "1", "100", "100", False),
+            _GainLoss("o4", "i4", "1", "100", "100", False),
         ]
         self.assertEqual(got, _sorted(self._want_tuples(want)))
 
@@ -299,6 +361,25 @@ class TestHoldingPeriod(AbstractPerWalletTest):
                         self.assertEqual(lot.cost_basis_timestamp, datetime.fromisoformat("2024-03-01T12:00:00+00:00"))
                     want_wallet_and_lot: List[str] = ["Kraken/i1"]
                     self.assertEqual(wallet_and_lot, want_wallet_and_lot)
+
+    # A purchase on February 28th before a leap year, after the switch: 1 coin bought on Coinbase on 2027-02-28, moved to Kraken and sold
+    # there. On 2028-02-29 it's short-term, and on 2028-03-01 long-term, with per-wallet and with universal application.
+    def test_us_purchase_on_february_28_after_the_switch(self) -> None:
+        configuration = _create_configuration()
+        for sale_timestamp, is_long_term in [("2028-02-28T12:00:00+00:00", False), ("2028-02-29T12:00:00+00:00", False), ("2028-03-01T12:00:00+00:00", True)]:
+            with self.subTest(sale=sale_timestamp):
+                transactions: List[object] = [
+                    _In("i1", "2027-02-28T12:00:00+00:00", "Coinbase", "Buy", "100", "1"),
+                    _Intra("t1", "2027-06-01T12:00:00+00:00", "Coinbase", "Kraken", "150", "1", "1"),
+                    _Out("o1", sale_timestamp, "Kraken", "200", "1"),
+                ]
+                want = _sorted(self._want_tuples([_GainLoss("o1", "i1", "1", "100", "100", is_long_term)]))
+                input_data = self._create_input_data(configuration, transactions)
+                per_wallet = compute_tax_per_wallet(configuration, self._create_accounting_engine(None), input_data)
+                universal = compute_tax(configuration, self._create_accounting_engine(None), self._create_input_data(configuration, transactions))
+                for name, computed_data in (("per-wallet", per_wallet), ("universal", universal)):
+                    got = _sorted(self._to_tuples([gain_loss for gain_loss in computed_data.gain_loss_set if isinstance(gain_loss, GainLoss)]))
+                    self.assertEqual(got, want, msg=name)
 
 
 if __name__ == "__main__":
