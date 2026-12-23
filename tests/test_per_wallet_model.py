@@ -64,7 +64,7 @@ from zoneinfo import ZoneInfo
 
 from hypothesis import HealthCheck, given, settings
 from hypothesis import strategies as st
-from ods_diff import read_sheet_rows
+from ods_diff import read_sheet_rows, release_ezodf_documents
 from per_wallet_common import _create_configuration
 from prezzemolo.avl_tree import AVLTree
 
@@ -731,6 +731,14 @@ class TestPerWalletModel(unittest.TestCase):
     @_REPORT_SETTINGS
     @given(history=_histories(report_after_switch=True))
     def test_reports_match_the_model(self, history: _History) -> None:
+        try:
+            self._check_reports(history)
+        finally:
+            # Each example, and each replay and shrink step of a failing one, releases the reports that it wrote and read (see
+            # release_ezodf_documents()).
+            release_ezodf_documents()
+
+    def _check_reports(self, history: _History) -> None:
         model = _run_model(history)
         configuration, computed_data = _compute(history)
         assert model.holdings is not None

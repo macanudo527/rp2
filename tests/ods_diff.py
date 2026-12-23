@@ -187,6 +187,15 @@ def _get_xml_text(element: ElementTree.Element) -> str:
     return "".join(parts)
 
 
+# Releases the ODS documents that ezodf keeps in memory. ezodf keeps every table that it wraps in a process-wide cache (ezodf.wrapcache)
+# until the process ends, so a test that writes and reads many reports in one process keeps all of them: e.g. a Hypothesis test, which
+# replays and shrinks a failing example many times. Before (TST-4 of the third review of eprbell/rp2#155), a failing report-model test ran
+# out of memory (MemoryError with 2 GiB) before it could show its assertion and its falsifying example. Call it only when no ezodf document
+# is in use: a table wrapped after it is a new object.
+def release_ezodf_documents() -> None:
+    ezodf.wrapcache.clear()
+
+
 # A sheet of an ODS file: its name and its cells that have a formula or text (see read_cells()).
 class ODSSheet(NamedTuple):
     name: str
