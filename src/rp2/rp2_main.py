@@ -430,7 +430,10 @@ def _find_and_run_report_generators(
 
 
 # Runs the generators of the given names that are in the given packages, removing from generators the names it finds. They write their
-# reports in staging_dir, and the names of their files that must be kept are added to kept_file_names (see StagedOutput).
+# reports in staging_dir, and the names of their files that must be kept are added to kept_file_names (see StagedOutput). The generators
+# that don't run keep no file, and their reports in the output directory stay as they are: e.g. after a run of all the reports, a run with
+# generators = open_positions replaces only the Open Positions report, and leaves the opening allocation report of the earlier run with
+# its name.
 def _run_report_generators(
     generators: Set[str],
     package_paths: List[str],

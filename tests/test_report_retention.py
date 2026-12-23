@@ -280,6 +280,29 @@ class TestReportRetention(unittest.TestCase):
         kept_path: Path = (self._report_dir / Path(_KEPT_ALLOCATION_REPORT)).resolve()
         self.assertIn(f"INFO:rp2:Kept {_ALLOCATION_REPORT}, written by an earlier run, as {kept_path}", logs.output)
 
+    # A run replaces only the reports of the generators that it runs: after a run of all the reports, a run with generators = open_positions
+    # replaces only the Open Positions report, and the other reports of the earlier run, the opening allocation report included, stay as
+    # they were, with their names (R10 of the third review of eprbell/rp2#155: the docs said that a run renames the opening allocation report
+    # of an earlier run whether it writes this report or not, and that the output directory doesn't mix the reports of two runs).
+    def test_run_of_some_generators(self) -> None:
+        self.assertEqual(self._run(self._first_input, _REACHES_THE_SWITCH), 0)
+        earlier_reports: Dict[str, bytes] = self._snapshot()
+        open_positions_input: Tuple[Path, Path] = write_rp2_input(
+            self._report_dir.parent / Path("open_positions_input"),
+            [_B1_PURCHASE, _B1_SECOND_PURCHASE],
+            [],
+            [],
+            general_fields="generators = open_positions\n",
+        )
+        with self.assertLogs(LOGGER, level="INFO") as logs:
+            self.assertEqual(self._run(open_positions_input, _REACHES_THE_SWITCH), 0)
+        reports: Dict[str, bytes] = self._snapshot()
+        self.assertEqual(list(reports), _REPORTS)
+        self.assertNotEqual(reports.pop(_OPEN_POSITIONS_REPORT), earlier_reports.pop(_OPEN_POSITIONS_REPORT))
+        self.assertEqual(reports, earlier_reports)
+        output_files: List[str] = [line for line in logs.output if "Output file:" in line or "Kept " in line]
+        self.assertEqual(output_files, [f"INFO:rp2:Output file: {(self._report_dir / Path(_OPEN_POSITIONS_REPORT)).resolve()}"])
+
     # A run with an opening allocation doesn't overwrite the report of the earlier run: it's kept, renamed with the time it was written. If a
     # kept report with that name exists (here the third run renames a report written in the same second as the first), a counter is added.
     # Before R10 the report of the earlier run was overwritten.
