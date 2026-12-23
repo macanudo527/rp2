@@ -37,7 +37,9 @@ from subprocess import CompletedProcess, run
 from typing import Any, Dict, List, Tuple
 from unittest.mock import patch
 
+import ezodf
 from input_file_common import ROOT_PATH, InputRow, write_rp2_input
+from ods_diff import read_sheet_rows, release_ezodf_documents
 
 from rp2.abstract_report_generator import get_output_file_path
 from rp2.logger import LOGGER
@@ -103,6 +105,24 @@ from rp2.plugin.country.us import rp2_entry
 sys.argv = sys.argv[2:]
 rp2_entry()
 """
+
+
+# Types a price in the Input sheet of an Open Positions report, like a user: in the row of the asset, over the placeholder "Enter asset value".
+def _type_price(report_path: Path, asset: str, price: float) -> None:
+    document: Any = ezodf.opendoc(str(report_path))
+    for row in document.sheets["Input"].rows():
+        if row[0].value == asset:
+            row[1].set_value(price)
+    document.save()
+    release_ezodf_documents()
+
+
+# The price of an asset in the Input sheet of an Open Positions report, as text: e.g. "105.5", or "Enter asset value" if none was typed.
+def _get_price(report_path: Path, asset: str) -> str:
+    rows: Any = read_sheet_rows(report_path, "Input")
+    release_ezodf_documents()
+    prices: List[str] = [row[1] for row in rows if row[0] == asset]
+    return prices[0]
 
 
 # Saves a report, except the tax report, whose save fails like on a full disk.
@@ -264,6 +284,21 @@ class TestReportRetention(unittest.TestCase):
         self.assertEqual(len(staging_dirs), 1)
         self.assertEqual(self._snapshot(), {**earlier_reports, staging_dirs[0].name: b""})
         self.assertEqual(sorted(path.name for path in staging_dirs[0].iterdir()), sorted(report for report in _REPORTS if report != _TAX_REPORT))
+
+    # A run replaces the Open Positions report of the earlier run with a new one, whose Input sheet has no prices: the prices typed in the
+    # earlier report are lost, as in RP2 1.7.2, and the docs warn about it. A copy of the report saved with another name keeps them: RP2 leaves
+    # it as it is. Example: the price 105.5 typed for B1 is gone from the report after the next run, and still in the copy.
+    def test_run_replaces_the_typed_prices(self) -> None:
+        self.assertEqual(self._run(self._first_input, _REACHES_THE_SWITCH), 0)
+        report_path: Path = self._report_dir / Path(_OPEN_POSITIONS_REPORT)
+        self.assertEqual(_get_price(report_path, "B1"), "Enter asset value")
+        _type_price(report_path, "B1", 105.5)
+        self.assertEqual(_get_price(report_path, "B1"), "105.5")
+        copy_path: Path = self._report_dir / Path("open_positions_with_my_prices.ods")
+        shutil.copyfile(report_path, copy_path)
+        self.assertEqual(self._run(self._first_input, _REACHES_THE_SWITCH), 0)
+        self.assertEqual(_get_price(report_path, "B1"), "Enter asset value")
+        self.assertEqual(_get_price(copy_path, "B1"), "105.5")
 
     # A run that doesn't reach the switch has no opening allocation: the report of the earlier run is kept, renamed with the time it was
     # written, so that it isn't mixed with the reports of this run. Before R10 it was deleted.
