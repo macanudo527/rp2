@@ -431,7 +431,30 @@ class TestRunsAtTheSameTime(unittest.TestCase):
         thread.start()
         return thread
 
+    # Makes os.open() fail in run A as if another user had created the lock file: run A can't write it (mode 0644) or, if is_readable is
+    # False, can't open it at all (mode 0600). The error is synthetic because the tests can run as root, who can open any file.
+    @staticmethod
+    def _patch_open(is_readable: bool) -> Any:
+        original_open: Any = os.open
+
+        def open_file(path: Any, flags: int, *args: Any, **kwargs: Any) -> int:
+            if Path(path).name == _LOCK_FILE and threading.current_thread().name == "run A" and (flags & os.O_RDWR or not is_readable):
+                raise PermissionError(errno.EACCES, "Permission denied (synthetic)", str(path))
+            result: int = original_open(path, flags, *args, **kwargs)
+            return result
+
+        return patch.object(os, "open", open_file)
+
     def test_runs_move_their_reports_one_at_a_time(self) -> None:
+        self._check_that_run_a_waits_for_run_b()
+
+    # The same when the runs belong to different users, e.g. to root, in a container, and to Bob: run B, the first one, creates the lock file,
+    # and run A can only read it, which is enough to lock it. Before, run A stopped with a PermissionError and wrote no report.
+    def test_runs_of_different_users_move_their_reports_one_at_a_time(self) -> None:
+        with self._patch_open(is_readable=True):
+            self._check_that_run_a_waits_for_run_b()
+
+    def _check_that_run_a_waits_for_run_b(self) -> None:
         run_a: StagedOutput = self._stage(b"RUN A")
         run_b: StagedOutput = self._stage(b"RUN B")
         with patch("rp2.staged_output._get_kept_file_path", self._choose_name_and_pause):
@@ -481,20 +504,42 @@ class TestRunsAtTheSameTime(unittest.TestCase):
         # Run B then moved its reports as usual.
         self.assertEqual(self._reports(), {_KEPT_ALLOCATION_REPORT: b"ORIGINAL", _ALLOCATION_REPORT: b"RUN B"})
 
-    # If the file system of the output directory doesn't support locks (e.g. some network drives), the run moves its reports without the
-    # lock, as before, with a warning.
-    def test_file_system_without_locks(self) -> None:
+    # Publishes the reports of a run A that can't lock the lock file: it moves them without the lock, with a warning that shows the error.
+    def _check_run_without_lock(self, want_error: str) -> None:
         run_a: StagedOutput = self._stage(b"RUN A")
-        with patch("rp2.staged_output._try_lock", side_effect=OSError(errno.ENOLCK, "No locks available (synthetic)")):
-            with self.assertLogs(LOGGER, level="WARNING") as logs:
-                run_a.publish([_ALLOCATION_REPORT])
+        with self.assertLogs(LOGGER, level="WARNING") as logs:
+            self._start_publishing(run_a, "run A").join(timeout=60)
+        no_errors: Dict[str, BaseException] = {}
+        self.assertEqual(self._errors, no_errors)
         self.assertEqual(self._reports(), {_KEPT_ALLOCATION_REPORT: b"ORIGINAL", _ALLOCATION_REPORT: b"RUN A"})
-        lock_path: Path = (self._output_dir / Path(_LOCK_FILE)).resolve()
         want_warning: str = (
-            f"WARNING:rp2:Couldn't lock {lock_path} ([Errno {errno.ENOLCK}] No locks available (synthetic)): the reports are moved without it, "
-            "so another run that moves its reports into the same directory at the same time could overwrite a kept report"
+            f"WARNING:rp2:Couldn't lock {(self._output_dir / Path(_LOCK_FILE)).resolve()} ({want_error}): the reports are moved without it, so another "
+            "run that moves its reports into the same directory at the same time could overwrite a kept report"
         )
         self.assertEqual(logs.output, [want_warning])
+
+    # The file system of the output directory doesn't support locks (e.g. some network drives).
+    def test_file_system_without_locks(self) -> None:
+        with patch("rp2.staged_output._try_lock", side_effect=OSError(errno.ENOLCK, "No locks available (synthetic)")):
+            self._check_run_without_lock(f"[Errno {errno.ENOLCK}] No locks available (synthetic)")
+
+    # The lock file belongs to another user, and this one can't even read it. Before, the run stopped with a PermissionError.
+    def test_lock_file_that_cannot_be_opened(self) -> None:
+        lock_path: Path = self._output_dir / Path(_LOCK_FILE)
+        with self._patch_open(is_readable=False):
+            self._check_run_without_lock(f"[Errno {errno.EACCES}] Permission denied (synthetic): {str(lock_path)!r}")
+
+    # A read-only lock file, with the real error of the system (as root the file opens as usual): the run locks it, without a warning.
+    def test_read_only_lock_file(self) -> None:
+        lock_path: Path = self._output_dir / Path(_LOCK_FILE)
+        lock_path.touch()
+        lock_path.chmod(0o444)
+        # On Windows a read-only file can't be deleted.
+        self.addCleanup(lock_path.chmod, 0o666)
+        run_a: StagedOutput = self._stage(b"RUN A")
+        with self.assertNoLogs(LOGGER, level="WARNING"):
+            run_a.publish([_ALLOCATION_REPORT])
+        self.assertEqual(self._reports(), {_KEPT_ALLOCATION_REPORT: b"ORIGINAL", _ALLOCATION_REPORT: b"RUN A"})
 
 
 # C09 of the third review of eprbell/rp2#155: the path of each report is checked where it's built, so that a report is always directly in the

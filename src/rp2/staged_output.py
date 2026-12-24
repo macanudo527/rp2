@@ -172,7 +172,10 @@ class StagedOutput:
 #   even if it's killed: a run that ends abruptly doesn't block the next ones. The empty file stays in the output directory: removing it
 #   while another run waits to lock it could let a third run lock a new file with the same name at the same time.
 # - A run waits for at most _LOCK_TIMEOUT seconds: then it stops with an error, without moving any file.
-# - If the file system doesn't support locks (e.g. some network drives), the run warns and moves its reports without the lock.
+# - Runs of different users can share the output directory. The user of the first run owns the file, and the others can usually only read it
+#   (mode 0644): then they open it for reading, which is enough to lock it.
+# - If the file can't be locked (e.g. some network drives don't support locks) or opened, the run warns and moves its reports without the
+#   lock: the lock only protects the kept reports from a run at the same time, so it's no reason to lose the reports of this run.
 class _OutputDirectoryLock:
     def __init__(self, output_dir: Path) -> None:
         self.__output_dir: Path = output_dir
@@ -180,7 +183,11 @@ class _OutputDirectoryLock:
         self.__file_descriptor: Optional[int] = None
 
     def __enter__(self) -> "_OutputDirectoryLock":
-        file_descriptor: int = os.open(self.__path, os.O_RDWR | os.O_CREAT, 0o666)
+        try:
+            file_descriptor: int = self.__open()
+        except OSError as exc:
+            self.__warn(exc)
+            return self
         deadline: float = time.monotonic() + _LOCK_TIMEOUT
         is_waiting: bool = False
         try:
@@ -196,12 +203,7 @@ class _OutputDirectoryLock:
                 time.sleep(_LOCK_RETRY_INTERVAL)
         except OSError as exc:
             os.close(file_descriptor)
-            LOGGER.warning(
-                "Couldn't lock %s (%s): the reports are moved without it, so another run that moves its reports into the same directory at "
-                "the same time could overwrite a kept report",
-                self.__path.resolve(),
-                exc,
-            )
+            self.__warn(exc)
             return self
         except BaseException:
             os.close(file_descriptor)
@@ -217,6 +219,22 @@ class _OutputDirectoryLock:
         finally:
             os.close(self.__file_descriptor)
             self.__file_descriptor = None
+
+    # Opens the file, and creates it in the first run. Example: RP2 runs as root (e.g. in a container), then as Bob, who can only read the file
+    # that root created. Before, Bob's run stopped here with a PermissionError, after it had computed and written all its reports.
+    def __open(self) -> int:
+        try:
+            return os.open(self.__path, os.O_RDWR | os.O_CREAT, 0o666)
+        except PermissionError:
+            return os.open(self.__path, os.O_RDONLY)
+
+    def __warn(self, error: OSError) -> None:
+        LOGGER.warning(
+            "Couldn't lock %s (%s): the reports are moved without it, so another run that moves its reports into the same directory at the same "
+            "time could overwrite a kept report",
+            self.__path.resolve(),
+            error,
+        )
 
 
 # The name of a kept file: its name with the time it was last written (local time, to the second), and a counter if a file with that name
