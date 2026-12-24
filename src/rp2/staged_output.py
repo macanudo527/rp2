@@ -14,12 +14,12 @@
 
 import errno
 import os
+import secrets
 import shutil
 import sys
 import time
 from datetime import datetime
 from pathlib import Path
-from tempfile import mkdtemp
 from types import TracebackType
 from typing import Iterable, List, NamedTuple, Optional, Type
 
@@ -90,7 +90,7 @@ class _Move(NamedTuple):
 class StagedOutput:
     def __init__(self, output_dir: Path) -> None:
         self.__output_dir: Path = output_dir
-        self.__staging_dir: Path = Path(mkdtemp(prefix=".rp2_new_reports_", dir=output_dir))
+        self.__staging_dir: Path = _create_directory(output_dir, ".rp2_new_reports_")
         self.__is_published: bool = False
         # True if a failed publish() couldn't put back some file: discard() then keeps the staging directory, which can contain it.
         self.__has_unrestored_files: bool = False
@@ -109,7 +109,7 @@ class StagedOutput:
     def publish(self, kept_file_names: Iterable[str]) -> List[Path]:
         staged_paths: List[Path] = sorted(self.__staging_dir.iterdir())
         # The replaced reports wait here until all the reports of this run are in place.
-        replaced_dir: Path = Path(mkdtemp(prefix=".replaced_", dir=self.__staging_dir))
+        replaced_dir: Path = _create_directory(self.__staging_dir, ".replaced_")
         moves: List[_Move] = []
         kept_moves: List[_Move] = []
         with _OutputDirectoryLock(self.__output_dir):
@@ -235,6 +235,22 @@ class _OutputDirectoryLock:
             self.__path.resolve(),
             error,
         )
+
+
+# Creates a directory in parent, named with the given prefix and 8 random characters (e.g. .rp2_new_reports_1f0c5a7e). It has the permissions
+# of any new directory there, unlike the directory of tempfile.mkdtemp(), which only the current user can open. On Windows this decides who
+# can open the reports (in recent versions of Python: e.g. from 3.12.4): a file gets its permissions from the directory in which it's
+# created, and keeps them when it's moved on the same drive. Example: with mkdtemp(), the user's accountant couldn't open the reports that
+# RP2 wrote in a folder that they share.
+def _create_directory(parent: Path, prefix: str) -> Path:
+    while True:
+        path: Path = parent / f"{prefix}{secrets.token_hex(4)}"
+        try:
+            path.mkdir()
+            return path
+        except FileExistsError:
+            # Another directory has this name: try another one.
+            continue
 
 
 # The name of a kept file: its name with the time it was last written (local time, to the second), and a counter if a file with that name

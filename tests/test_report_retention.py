@@ -542,6 +542,49 @@ class TestRunsAtTheSameTime(unittest.TestCase):
         self.assertEqual(self._reports(), {_KEPT_ALLOCATION_REPORT: b"ORIGINAL", _ALLOCATION_REPORT: b"RUN A"})
 
 
+# The permissions of a file or directory: on Windows the entries of its access control list, which icacls prints one per line, after the path
+# (e.g. "D:\reports\x_fifo_open_positions.ods BUILTIN\Users:(I)(RX)"), and elsewhere its mode.
+def _get_permissions(path: Path) -> List[str]:
+    result: List[str]
+    if sys.platform == "win32":
+        output: str = run(["icacls", str(path)], check=True, capture_output=True, encoding="utf-8", errors="replace").stdout
+        result = [line.strip() for line in output.replace(str(path), "", 1).splitlines() if ":(" in line]
+    else:
+        result = [oct(path.stat().st_mode)]
+    return result
+
+
+# The staging directory has the permissions of any directory that is made in the output directory, and the reports those of any file. Before,
+# only the current user could open the staging directory: so, on Windows with a recent version of Python (e.g. 3.12.4), only the current user
+# could open the reports too (see _create_directory()).
+class TestPermissions(unittest.TestCase):
+    def setUp(self) -> None:
+        self._output_dir: Path = ROOT_PATH / Path("output") / Path(self.__module__) / Path(self._testMethodName)
+        shutil.rmtree(self._output_dir, ignore_errors=True)
+        self._output_dir.mkdir(parents=True)
+
+    def test_permissions_of_the_reports(self) -> None:
+        other_dir: Path = self._output_dir / Path("other_directory")
+        other_dir.mkdir()
+        other_file: Path = self._output_dir / Path("other_file.ods")
+        other_file.write_bytes(b"OTHER FILE")
+        staged_output: StagedOutput = StagedOutput(self._output_dir)
+        self.assertEqual(_get_permissions(staged_output.staging_dir), _get_permissions(other_dir))
+        (staged_output.staging_dir / Path(_TAX_REPORT)).write_bytes(b"REPORT")
+        staged_output.publish([])
+        permissions: List[str] = _get_permissions(self._output_dir / Path(_TAX_REPORT))
+        self.assertGreater(len(permissions), 0)
+        self.assertEqual(permissions, _get_permissions(other_file))
+
+    # A directory of another run has the random name: the run takes another name.
+    def test_name_of_another_directory(self) -> None:
+        (self._output_dir / Path(".rp2_new_reports_00000000")).mkdir()
+        with patch("rp2.staged_output.secrets.token_hex", side_effect=["00000000", "00000001"]):
+            staged_output: StagedOutput = StagedOutput(self._output_dir)
+        self.assertEqual(staged_output.staging_dir, self._output_dir / Path(".rp2_new_reports_00000001"))
+        self.assertTrue(staged_output.staging_dir.is_dir())
+
+
 # C09 of the third review of eprbell/rp2#155: the path of each report is checked where it's built, so that a report is always directly in the
 # output directory, with the name it's given, on any system (see get_output_file_path()). The examples use the path rules of Windows
 # (PureWindowsPath), which apply on every system, and those of the other systems (PurePosixPath).
