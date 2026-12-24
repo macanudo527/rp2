@@ -13,7 +13,7 @@
 # limitations under the License.
 
 from datetime import datetime
-from typing import Dict, List, Mapping, NamedTuple, Optional, Sequence, Tuple, cast
+from typing import Dict, List, Mapping, NamedTuple, Optional, Sequence, Tuple
 
 from rp2.abstract_country import AbstractCountry, ExchangeCostTreatment, WithholdingTreatment, check_plugin_result
 from rp2.abstract_transaction import AbstractTransaction
@@ -25,8 +25,7 @@ from rp2.logger import LOGGER
 from rp2.ods_parser import get_crypto_fee_note
 from rp2.out_transaction import OutTransaction
 from rp2.rp2_decimal import ZERO, RP2Decimal
-from rp2.rp2_error import RP2RuntimeError, RP2ValueError
-from rp2.transaction_set import TransactionSet
+from rp2.rp2_error import RP2ValueError
 
 
 # A crypto-to-crypto exchange whose rows are linked in the input (R07 of the second review of eprbell/rp2#155). Without links, an exchange is
@@ -120,7 +119,7 @@ def apply_linked_exchanges(
         )
         if cost_treatment == ExchangeCostTreatment.DISPOSITION:
             _apply_costs(exchange, current, currency, replacements)
-    return {asset: _replace_transactions(input_data, replacements.get(asset, {})) for asset, input_data in asset_2_input_data.items()}
+    return {asset: input_data.replace_transactions(replacements.get(asset, {})) for asset, input_data in asset_2_input_data.items()}
 
 
 # The transactions to replace, by asset, with None for those to remove. Transactions compare equal by row: rows of different sheets can have
@@ -328,39 +327,6 @@ def _remove_note(notes: str, note: str) -> str:
     if notes == note:
         return ""
     return notes[: -len(f"; {note}")] if notes.endswith(f"; {note}") else notes
-
-
-# The input data with the given transactions of its asset replaced, or removed (replaced by None), or the same input data if there are none.
-# The input data is as read: the actual amounts of in-transactions are computed later.
-def _replace_transactions(input_data: InputData, replacements: Mapping[AbstractTransaction, Optional[AbstractTransaction]]) -> InputData:
-    transaction_sets: Tuple[TransactionSet, TransactionSet, TransactionSet] = (
-        input_data.unfiltered_in_transaction_set,
-        input_data.unfiltered_out_transaction_set,
-        input_data.unfiltered_intra_transaction_set,
-    )
-    if not replacements:
-        return input_data
-    if input_data.in_transaction_2_actual_amount:
-        raise RP2RuntimeError(f"Internal error: the {input_data.asset} input data already has actual amounts")
-    new_transaction_sets: List[TransactionSet] = []
-    for transaction_set in transaction_sets:
-        new_transaction_set: TransactionSet = TransactionSet(
-            transaction_set.configuration, transaction_set.entry_set_type.name, input_data.asset, transaction_set.from_date, transaction_set.to_date
-        )
-        for entry in transaction_set:
-            transaction: AbstractTransaction = cast(AbstractTransaction, entry)
-            replacement: Optional[AbstractTransaction] = replacements.get(transaction, transaction)
-            if replacement is not None:
-                new_transaction_set.add_entry(replacement)
-        new_transaction_sets.append(new_transaction_set)
-    return InputData(
-        input_data.asset,
-        new_transaction_sets[0],
-        new_transaction_sets[1],
-        new_transaction_sets[2],
-        from_date=input_data.from_date,
-        to_date=input_data.to_date,
-    )
 
 
 # Exchanges are listed by timestamp, then by sale (asset and unique id).

@@ -24,7 +24,7 @@ from rp2.in_transaction import InTransaction
 from rp2.intra_transaction import IntraTransaction
 from rp2.out_transaction import OutTransaction
 from rp2.rp2_decimal import RP2Decimal
-from rp2.rp2_error import RP2TypeError
+from rp2.rp2_error import RP2RuntimeError, RP2TypeError
 from rp2.transaction_set import TransactionSet
 
 # Universal application processes the transactions of an instant in this order: in-transactions, then out-transactions, then
@@ -150,6 +150,26 @@ class InputData:
             if transaction.is_taxable():
                 result.add_entry(transaction)
         return result
+
+    # The input data with the given transactions replaced, or removed (replaced by None), or this input data if there are none. It's for the
+    # transactions of the input (see ods_parser.py and linked_exchange.py): the actual amounts of in-transactions are computed later.
+    def replace_transactions(self, replacements: Mapping[AbstractTransaction, Optional[AbstractTransaction]]) -> "InputData":
+        if not replacements:
+            return self
+        if self.__in_transaction_2_actual_amount:
+            raise RP2RuntimeError(f"Internal error: the {self.asset} input data already has actual amounts")
+        new_transaction_sets: List[TransactionSet] = []
+        for transaction_set in (self.unfiltered_in_transaction_set, self.unfiltered_out_transaction_set, self.unfiltered_intra_transaction_set):
+            new_transaction_set: TransactionSet = TransactionSet(
+                transaction_set.configuration, transaction_set.entry_set_type.name, self.asset, transaction_set.from_date, transaction_set.to_date
+            )
+            for entry in transaction_set:
+                transaction: AbstractTransaction = cast(AbstractTransaction, entry)
+                replacement: Optional[AbstractTransaction] = replacements.get(transaction, transaction)
+                if replacement is not None:
+                    new_transaction_set.add_entry(replacement)
+            new_transaction_sets.append(new_transaction_set)
+        return InputData(self.asset, new_transaction_sets[0], new_transaction_sets[1], new_transaction_sets[2], from_date=self.from_date, to_date=self.to_date)
 
     @property
     def asset(self) -> str:

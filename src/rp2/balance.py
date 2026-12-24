@@ -116,22 +116,12 @@ class BalanceSet:
         from_account: Account
         to_account: Account
 
-        in_transactions = list(self.__input_data.unfiltered_in_transaction_set)
-        intra_transactions = list(self.__input_data.unfiltered_intra_transaction_set)
-        out_transactions = list(self.__input_data.unfiltered_out_transaction_set)
-
-        transactions = in_transactions + intra_transactions + out_transactions
-        transactions = sorted(
-            transactions,
-            key=_transaction_time_sort_key,
-        )
-
         # A wallet can't send or sell more than it holds (unless -n allows negative balances). The balances are compared with RP2Decimal's
         # precision (13 decimals), like the lots of the gain/loss computation, in every year: e.g. a wallet that holds 1 coin and sends
         # 1.00000000004 goes negative, and the transfer is reported here. Before, balances used 10 decimals and accepted such a transfer
         # before the switch to per-wallet application: then the units of the wallets and of the lots differed at the switch.
         # Balances for bought and earned currency
-        for transaction in transactions:
+        for transaction in get_balance_order(self.__input_data):
             if transaction.tax_date > to_date:
                 break
             if isinstance(transaction, InTransaction):
@@ -256,3 +246,15 @@ def _balance_sort_key(balance: Balance) -> str:
 
 def _transaction_time_sort_key(transaction: AbstractEntry) -> datetime:
     return transaction.timestamp
+
+
+# The transactions in the order in which they change the balances of the wallets: by time and, at the same instant, in-transactions, then
+# transfers, then out-transactions, each group in the order of its table (Python's sort is stable). Example: a wallet can sell a coin at the
+# instant at which it receives it.
+def get_balance_order(input_data: InputData) -> List[AbstractEntry]:
+    transactions: List[AbstractEntry] = [
+        *input_data.unfiltered_in_transaction_set,
+        *input_data.unfiltered_intra_transaction_set,
+        *input_data.unfiltered_out_transaction_set,
+    ]
+    return sorted(transactions, key=_transaction_time_sort_key)

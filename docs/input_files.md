@@ -20,6 +20,7 @@
   * [IN-Transaction Table Format](#in-transaction-table-format)
   * [OUT-Transaction Table Format](#out-transaction-table-format)
   * [INTRA-Transaction Table Format](#intra-transaction-table-format)
+  * [Amounts](#amounts)
   * [Timestamps](#timestamps)
 * **[The Config File](#the-config-file)**
 
@@ -103,6 +104,13 @@ Here follows an example of an input spreadsheet with 2 sheets (one for BTC and o
   * **crypto_received**: how much of the given cryptocurrency was received with the transaction. The difference between crypto_sent and crypto_received is the transfer fee, which RP2 treats as a disposal (see [If I Transfer Cryptocurrency Between Two Accounts I Own, Is the Fee Taxable?](user_faq.md#if-i-transfer-cryptocurrency-between-two-accounts-i-own-is-the-fee-taxable)). It can be 0, if the whole amount sent went to fees: then the whole amount is the fee and the destination receives nothing. Coins that were lost or stolen rather than paid as a fee are better described by a LOST out-transaction.
   * **unique_id** (optional): hash of the transaction, or in the case of some special off-chain transfers (like from Coinbase to Coinbase Pro) exchange-specific unique identifier for the transaction.
   * **notes** (optional): user-provided description of the transaction.
+
+### Amounts
+RP2 reads the numbers of the spreadsheet with 11 decimals: e.g. `0.3580246791372` as 0.35802467914. When the amounts in the spreadsheet empty a wallet, the rounded ones may not add up to zero, so RP2 corrects the rounding of the transfer, sale or fee that empties the wallet: it's empty for RP2 too, and the log names the transaction. E.g. a wallet gets `0.1234567890136` and `0.2345678901236` ETH, which RP2 reads as 0.12345678901 and 0.23456789012: it holds 0.35802467913 ETH. If it then sends everything, `0.3580246791372` ETH, RP2 reads the transfer as 0.35802467913 instead of 0.35802467914, which is more than the wallet holds.
+
+A spreadsheet cell has a limited number of digits too (LibreOffice saves 15), so large amounts have fewer exact decimals: e.g. `12345.678901234567` is saved as 12345.6789012346, and RP2 reads `1234567.123456` as 1234567.12345599988. The correction takes this into account.
+
+Only rounding is corrected: a transfer or sale of more than the wallet holds in the spreadsheet is still an error.
 
 ### Timestamps
 A timestamp gives the same instant on every computer and on every day. It has:
