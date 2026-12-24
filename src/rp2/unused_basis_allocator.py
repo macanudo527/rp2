@@ -22,7 +22,7 @@ from rp2.configuration import Configuration
 from rp2.in_transaction import InTransaction
 from rp2.logger import LOGGER
 from rp2.opening_allocation import OpeningAllocation, UnusedLot
-from rp2.per_wallet_policy import get_per_wallet_policy, get_policy_accounting_method, get_policy_allocation_rule
+from rp2.per_wallet_policy import describe_balances, get_per_wallet_policy, get_policy_accounting_method, get_policy_allocation_rule
 from rp2.rp2_decimal import CRYPTO_DECIMAL_MASK, CRYPTO_DECIMALS, ZERO, RP2Decimal
 from rp2.rp2_error import RP2RuntimeError, RP2TypeError, RP2ValueError
 
@@ -84,25 +84,25 @@ class UnusedBasisAllocator:
     # Returns the opening allocation, whose allocated lots are artificial InTransactions at the switch instant, one per (wallet, lot piece),
     # or None if no wallet holds units at the switch (there is nothing to allocate).
     def allocate(self) -> Optional[OpeningAllocation]:
-        funded_accounts = sorted(self.__account_2_balance, key=_account_sort_key)
-        if not funded_accounts:
+        if not self.__account_2_balance:
             return None
+        funded_account_2_balance = {account: self.__account_2_balance[account] for account in sorted(self.__account_2_balance, key=_account_sort_key)}
         # The country's policy chooses the rule, and its result is checked (see get_policy_allocation_rule()).
         rule = get_policy_allocation_rule(
             self.__country,
             self.__per_wallet_policy,
             self.__asset,
             self.__switch_timestamp,
-            funded_accounts,
+            dict(funded_account_2_balance),
             self.__allocation_method,
             list(self.__wallet_order),
         )
         # Whatever rule the country chose, it must cover every wallet that holds units: otherwise some units would get no basis.
-        missing_accounts = [account for account in funded_accounts if account not in rule.wallet_order]
-        if missing_accounts:
+        missing_account_2_balance = {account: balance for account, balance in funded_account_2_balance.items() if account not in rule.wallet_order}
+        if missing_account_2_balance:
             raise RP2ValueError(
-                "Wallets holding funds at the per-wallet switch are missing from 'unused_basis_allocation_wallet_order': "
-                f"{', '.join(_account_sort_key(account) for account in missing_accounts)}"
+                f"Wallets holding {self.__asset} funds at the per-wallet switch are missing from 'unused_basis_allocation_wallet_order': "
+                f"{describe_balances(missing_account_2_balance)}"
             )
         # Wallets in the order that hold no funds at the switch get nothing.
         wallet_order: List[Account] = [account for account in rule.wallet_order if account in self.__account_2_balance]

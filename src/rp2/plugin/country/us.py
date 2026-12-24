@@ -14,7 +14,7 @@
 
 
 from datetime import date, datetime, timedelta
-from typing import List, Optional, Set
+from typing import Dict, List, Optional, Set
 
 from dateutil.relativedelta import relativedelta
 
@@ -24,8 +24,9 @@ from rp2.account import Account
 from rp2.application_policy import ApplicationMode, ApplicationPeriod, ApplicationPolicy
 from rp2.entry_types import WithholdingPurpose
 from rp2.per_wallet_accounting_method import get_acquisition_date_accounting_method
-from rp2.per_wallet_policy import AbstractPerWalletPolicy, AllocationRule
+from rp2.per_wallet_policy import AbstractPerWalletPolicy, AllocationRule, describe_balances
 from rp2.plugin.accounting_method.fifo import AccountingMethod as AccountingMethodFIFO
+from rp2.rp2_decimal import RP2Decimal
 from rp2.rp2_error import RP2ValueError
 from rp2.rp2_main import rp2_main
 
@@ -50,17 +51,17 @@ class USPerWalletPolicy(AbstractPerWalletPolicy):
         self,
         asset: str,
         switch_timestamp: datetime,
-        funded_accounts: List[Account],
+        funded_account_2_balance: Dict[Account, RP2Decimal],
         allocation_method: Optional[AbstractAccountingMethod],
         wallet_order: List[Account],
     ) -> AllocationRule:
-        if len(funded_accounts) == 1:
-            return AllocationRule(allocation_method or AccountingMethodFIFO(), funded_accounts, True)
+        if len(funded_account_2_balance) == 1:
+            return AllocationRule(allocation_method or AccountingMethodFIFO(), list(funded_account_2_balance), True)
         if allocation_method is None or not wallet_order:
             raise RP2ValueError(
-                f"Unused basis allocation is needed at {switch_timestamp} ({len(funded_accounts)} wallets hold {asset} funds: "
-                f"{', '.join(f'{account.exchange}/{account.holder}' for account in funded_accounts)}), but the 'unused_basis_allocation_method' "
-                "and 'unused_basis_allocation_wallet_order' fields are not defined in the country.us section of the configuration file: the "
+                f"Unused basis allocation is needed at {switch_timestamp} ({len(funded_account_2_balance)} wallets hold {asset} funds: "
+                f"{describe_balances(funded_account_2_balance)}), but the 'unused_basis_allocation_method' and "
+                "'unused_basis_allocation_wallet_order' fields are not defined in the country.us section of the configuration file: the "
                 "global allocation of Rev. Proc. 2024-28 needs a rule recorded before January 1, 2025"
             )
         return AllocationRule(allocation_method, wallet_order, False)

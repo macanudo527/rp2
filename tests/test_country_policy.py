@@ -64,12 +64,12 @@ class _TestPerWalletPolicy(AbstractPerWalletPolicy):
         self,
         asset: str,
         switch_timestamp: datetime,
-        funded_accounts: List[Account],
+        funded_account_2_balance: Dict[Account, RP2Decimal],
         allocation_method: Optional[AbstractAccountingMethod],
         wallet_order: List[Account],
     ) -> AllocationRule:
         if allocation_method is None or not wallet_order:
-            return AllocationRule(AccountingMethodFIFO(), funded_accounts, True)
+            return AllocationRule(AccountingMethodFIFO(), list(funded_account_2_balance), True)
         return AllocationRule(allocation_method, wallet_order, False)
 
     def get_per_wallet_accounting_method(self, accounting_method: AbstractAccountingMethod) -> AbstractFeatureBasedAccountingMethod:
@@ -161,7 +161,7 @@ class TestCountryPolicy(AbstractPerWalletTest):
         ]
         us_configuration = _create_configuration(country=US())
         with self.assertRaisesRegex(
-            RP2ValueError, r"Unused basis allocation is needed at .* \(2 wallets hold B1 funds: Coinbase/Bob, Kraken/Bob\).*Rev\. Proc\. 2024-28"
+            RP2ValueError, r"Unused basis allocation is needed at .* \(2 wallets hold B1 funds: 1 in Coinbase/Bob, 1 in Kraken/Bob\).*Rev\. Proc\. 2024-28"
         ):
             compute_tax_per_wallet(us_configuration, self._create_accounting_engine(None), self._create_input_data(us_configuration, transactions))
         configuration = _create_configuration(country=_TestCountry(_TestPerWalletPolicy()))
@@ -176,6 +176,27 @@ class TestCountryPolicy(AbstractPerWalletTest):
         self.assertEqual(allocated, want_allocated)
         want_takes: List[List[str]] = [["B", "200.00"]]
         self.assertEqual(_takes(computed_data, "S"), want_takes)
+
+    # The errors about the allocation rule show what each wallet holds, so that a tiny remainder in an old wallet is easy to see. Kraken buys
+    # 1 coin in 2024 and sends all but 0.00000000001 to Coinbase: the US needs a rule for the two wallets, and a rule whose order has only
+    # Coinbase leaves Kraken out.
+    def test_allocation_rule_errors_show_the_balances(self) -> None:
+        transactions: List[object] = [
+            _In("A", "2024-01-02T00:00:00+00:00", "Kraken", "Buy", "100", "1"),
+            _Intra("T", "2024-02-01T00:00:00+00:00", "Kraken", "Coinbase", "100", "0.99999999999", "0.99999999999"),
+            _Out("S", "2025-03-01T00:00:00+00:00", "Coinbase", "300", "0.5"),
+        ]
+        for name, configuration, want_error in (
+            ("no rule", _create_configuration(country=US()), r"\(2 wallets hold B1 funds: 0\.99999999999 in Coinbase/Bob, 0\.00000000001 in Kraken/Bob\)"),
+            (
+                "a wallet missing from the order",
+                _create_configuration(_allocation_config((_COINBASE,)), country=US()),
+                r"Wallets holding B1 funds .* missing from 'unused_basis_allocation_wallet_order': 0\.00000000001 in Kraken/Bob$",
+            ),
+        ):
+            with self.subTest(name=name):
+                with self.assertRaisesRegex(RP2ValueError, want_error):
+                    compute_tax_per_wallet(configuration, self._create_accounting_engine(None), self._create_input_data(configuration, transactions))
 
     # In 2025 Kraken buys B on January 1st and Coinbase buys A on January 2nd, then Kraken sends B to Coinbase on February 1st and Coinbase
     # sells 1 coin. With FIFO the US sells B, acquired first, and the test country sells A, which arrived first.

@@ -616,14 +616,19 @@ class TestOpeningAllocationMatrix(AbstractPerWalletTest):
         for method_name, method in _METHODS.items():
             with self.subTest(name="a funded wallet missing from the order", method=method_name):
                 with self.assertRaisesRegex(
-                    RP2ValueError, "Wallets holding funds at the per-wallet switch are missing from 'unused_basis_allocation_wallet_order': Kraken/Bob"
+                    RP2ValueError,
+                    "Wallets holding B1 funds at the per-wallet switch are missing from 'unused_basis_allocation_wallet_order': 20 in Kraken/Bob$",
                 ):
                     self._allocate(simple, method_name, (_COINBASE, _BLOCKFI))
             with self.subTest(name="more than one funded wallet and no rule", method=method_name):
                 configuration = _create_configuration(PerWalletConfiguration(timezone_name="UTC"))
                 input_data = self._create_input_data(configuration, simple)
                 engine = self._create_accounting_engine({1970: method})
-                with self.assertRaisesRegex(RP2ValueError, "Unused basis allocation is needed at 2025-01-01 00:00:00\\+00:00 \\(3 wallets hold B1 funds"):
+                with self.assertRaisesRegex(
+                    RP2ValueError,
+                    "Unused basis allocation is needed at 2025-01-01 00:00:00\\+00:00 \\(3 wallets hold B1 funds: 30 in BlockFi/Bob, 10 in "
+                    "Coinbase/Bob, 20 in Kraken/Bob\\)",
+                ):
                     compute_tax_per_wallet(configuration, engine, input_data)
             with self.subTest(name="a negative wallet balance at the switch", method=method_name):
                 # Kraken sells 5 coins it never received: universal application accepts it (the coins come from Coinbase's lot), but a wallet

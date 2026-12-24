@@ -124,11 +124,11 @@ class _AllocationMethodByName(USPerWalletPolicy):
         self,
         asset: str,
         switch_timestamp: datetime,
-        funded_accounts: List[Account],
+        funded_account_2_balance: Dict[Account, RP2Decimal],
         allocation_method: Optional[AbstractAccountingMethod],
         wallet_order: List[Account],
     ) -> AllocationRule:
-        rule = super().get_allocation_rule(asset, switch_timestamp, funded_accounts, allocation_method, wallet_order)
+        rule = super().get_allocation_rule(asset, switch_timestamp, funded_account_2_balance, allocation_method, wallet_order)
         return rule._replace(allocation_method=cast(AbstractAccountingMethod, "fifo"))
 
 
